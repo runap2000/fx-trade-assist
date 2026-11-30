@@ -16,3 +16,10 @@ Version 3.3.4: Market-time display is isolated behind error handling; market tim
 
 
 Version 3.3.4: Market-time updates are isolated with error handling, labels converted to Japan time with DST-aware timezone handling. Push test retained. This is a simplified session display, not an exchange holiday calendar.
+
+
+Version 3.3.5 SERVER WATCH
+- Added server health diagnostics (/health): uptime, analysis success timestamp, run/error counters, and feed restart count.
+- Hardened SignalR feed reconnect scheduling against duplicate reconnect attempts.
+- Dashboard displays server monitoring diagnostics, independently of the phone page connection.
+- Server-side analysis continues on its scheduled loop when the dashboard is closed, subject to Railway service availability and upstream data access.
