@@ -23,3 +23,13 @@ Version 3.3.5 SERVER WATCH
 - Hardened SignalR feed reconnect scheduling against duplicate reconnect attempts.
 - Dashboard displays server monitoring diagnostics, independently of the phone page connection.
 - Server-side analysis continues on its scheduled loop when the dashboard is closed, subject to Railway service availability and upstream data access.
+
+
+Version 3.3.6 AUTO RECOVERY + SETTINGS
+- Sound ON/OFF preference saved and restored across page reloads.
+- Push notification registration is automatically restored/synchronized on page load when previously enabled and permission remains granted.
+- Added server-side stale Tick watchdog (45 seconds) that restarts the SignalR feed when price ticks become stale.
+- Dashboard displays Tick freshness and feed restart count.
+- Client WebSocket reconnect retry after page connection loss.
+- New cache version for service worker.
+- Note: changes require deployment and real-device/upstream testing; the watchdog only attempts recovery and cannot guarantee upstream data availability.
