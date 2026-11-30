@@ -10,3 +10,9 @@ FX TRADE ASSIST v3.3.0
 
 
 Version 3.3.3: Added push-test button and updated app version label. Test route POST /api/push-test sends a test push to registered subscriptions.
+
+
+Version 3.3.4: Market-time display is isolated behind error handling; market timezone conversion and DST-aware labels; push test retained. This is a reference-session display, not an exchange holiday calendar.
+
+
+Version 3.3.4: Market-time updates are isolated with error handling, labels converted to Japan time with DST-aware timezone handling. Push test retained. This is a simplified session display, not an exchange holiday calendar.
