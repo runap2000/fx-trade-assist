@@ -33,3 +33,13 @@ Version 3.3.6 AUTO RECOVERY + SETTINGS
 - Client WebSocket reconnect retry after page connection loss.
 - New cache version for service worker.
 - Note: changes require deployment and real-device/upstream testing; the watchdog only attempts recovery and cannot guarantee upstream data availability.
+
+
+Version 3.3.7 BALANCED ENTRY
+- Rebalanced confirmed-entry scoring: threshold 4 with a 2-point directional lead.
+- Removed the strict requirement that both 5m and 15m trends must point in the same direction; neither may directly oppose the proposed side.
+- Kept early preparation alerts separate from confirmed entry signals.
+- Early preparation now uses score lead, 15m trend compatibility, 5m/EMA/tick momentum, RSI and Stochastic alignment.
+- Relaxed the overextension block from 0.85 ATR to 1.2 ATR and tightened only extreme RSI/Stochastic thresholds.
+- Added explicit entryStage states: 準備検知 / 押し目・戻り待ち / エントリー候補 / 様子見.
+- This changes signal frequency and requires forward testing; it does not guarantee win rate or profitability. Manual execution remains unchanged.
