@@ -43,3 +43,12 @@ Version 3.3.7 BALANCED ENTRY
 - Relaxed the overextension block from 0.85 ATR to 1.2 ATR and tightened only extreme RSI/Stochastic thresholds.
 - Added explicit entryStage states: 準備検知 / 押し目・戻り待ち / エントリー候補 / 様子見.
 - This changes signal frequency and requires forward testing; it does not guarantee win rate or profitability. Manual execution remains unchanged.
+
+
+v4.0.0 初期改修
+- 1回の許容損失額の初期値は500円。設定画面から変更可能。
+- 口座資金の初期値は50,000円。設定画面から変更可能。
+- USD/JPYのATR 1.5倍の損切り幅と取得可能なスプレッドを考慮して数量を0.1Lot単位で切り下げ表示。
+- LINE FXの数量換算は1Lot=10,000通貨、0.1Lot=1,000通貨。
+- 推奨数量が最小0.1Lot未満の場合は取引見送りを表示。
+- 設定は端末ブラウザのlocalStorageに保存。自動発注は行わない。
