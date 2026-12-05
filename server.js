@@ -68,7 +68,7 @@ function scoreNewsTitle(title){
 async function fetchNewsFeed(feed){
  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),8000);
  try{
-  const r=await fetch(feed.url,{signal:controller.signal,headers:{'user-agent':'FX-TRADE-ASSIST/4.2.1'}});
+  const r=await fetch(feed.url,{signal:controller.signal,headers:{'user-agent':'FX-TRADE-ASSIST/4.2.2'}});
   if(!r.ok)throw Error(`${feed.name} RSS HTTP ${r.status}`);
   const xml=await r.text(),items=[];
   const blocks=[...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].map(m=>m[1]);
@@ -83,12 +83,32 @@ async function fetchNewsFeed(feed){
   return items;
  }finally{clearTimeout(timer);}
 }
+async function translateHeadlineToJapanese(title){
+ const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),7000);
+ try{
+  const endpoint='https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ja&dt=t&q='+encodeURIComponent(title);
+  const r=await fetch(endpoint,{signal:controller.signal,headers:{'user-agent':'Mozilla/5.0 FX-TRADE-ASSIST/4.2.2'}});
+  if(!r.ok)throw Error(`翻訳HTTP ${r.status}`);
+  const data=await r.json();
+  const translated=Array.isArray(data?.[0])?data[0].map(x=>x?.[0]||'').join('').trim():'';
+  if(!translated)throw Error('翻訳結果が空です');
+  return translated;
+ }finally{clearTimeout(timer);}
+}
+async function translateNewsItems(items){
+ const translated=await Promise.all(items.map(async item=>{
+  try{return {...item,titleOriginal:item.title,titleJa:await translateHeadlineToJapanese(item.title),translationStatus:'translated'};}
+  catch{return {...item,titleOriginal:item.title,titleJa:item.title,translationStatus:'original'};}
+ }));
+ return translated;
+}
 async function refreshNews(){
  const results=await Promise.allSettled(NEWS_FEEDS.map(fetchNewsFeed));
  const items=results.flatMap(x=>x.status==='fulfilled'?x.value:[]);
  const errors=results.filter(x=>x.status==='rejected').map(x=>x.reason?.message||'RSS取得失敗');
  const unique=[...new Map(items.map(x=>[x.url||x.title,x])).values()].sort((a,b)=>(Date.parse(b.publishedAt||0)||0)-(Date.parse(a.publishedAt||0)||0));
- newsCache={items:unique.slice(0,30),updatedAt:new Date().toISOString(),error:errors.length===NEWS_FEEDS.length?errors.join(' / '):errors.length?errors.join(' / '):null};
+ const translated=await translateNewsItems(unique.slice(0,30));
+ newsCache={items:translated,updatedAt:new Date().toISOString(),error:errors.length===NEWS_FEEDS.length?errors.join(' / '):errors.length?errors.join(' / '):null,translationNote:'見出しを日本語に機械翻訳しています。翻訳に失敗した場合は原文を表示します。'};
  broadcast({type:'news',data:newsCache});
 }
 
@@ -170,4 +190,4 @@ async function startFeed(){
 const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.json':'application/json; charset=utf-8','.webmanifest':'application/manifest+json','.svg':'image/svg+xml'};
 const server=http.createServer(async(req,res)=>{const u=new URL(req.url,'http://localhost');if(req.method==='GET'&&u.pathname==='/health')return json(res,200,{ok:true,feed:feedState,analysis,clients:clients.size,subscriptions:subscriptions.length,latestTickAt:latestTick?.receivedAt||null,monitor:{uptimeSeconds:Math.floor((Date.now()-serverStartedAt)/1000),lastAnalysisSuccessAt,analysisRunCount,analysisErrorCount,feedRestartCount,serverTime:new Date().toISOString(),backgroundMonitoring:true}});if(req.method==='GET'&&u.pathname==='/api/config')return json(res,200,{vapidPublicKey:VAPID_PUBLIC_KEY});if(req.method==='POST'&&u.pathname==='/api/push-test'){if(!VAPID_PUBLIC_KEY||!VAPID_PRIVATE_KEY)return json(res,503,{error:'VAPIDキー未設定'});if(!subscriptions.length)return json(res,400,{error:'通知登録端末がありません'});await sendPush({kind:'test',title:'FX TRADE ASSIST 通知テスト',body:'スマホへのプッシュ通知テストです。受信できれば設定完了です。',url:'/'});return json(res,200,{ok:true})};if(req.method==='GET'&&u.pathname==='/api/news')return json(res,200,newsCache);if(req.method==='GET'&&u.pathname==='/api/forecast-stats')return json(res,200,forecastStats());if(req.method==='GET'&&u.pathname==='/api/state')return json(res,200,{feed:feedState,tick:latestTick,analysis,eventRisk,journal:journal.slice(0,30),position});if(req.method==='GET'&&u.pathname==='/api/journal')return json(res,200,{items:journal.slice(0,100)});if(req.method==='POST'&&u.pathname==='/api/position'){try{const b=await readBody(req);if(!['none','buy','sell'].includes(b.side))return json(res,400,{error:'invalid side'});if(b.side==='none'){position={side:'none',updatedAt:new Date().toISOString()};}else{const entry=Number(b.entry),qty=Number(b.quantity),atrNow=Number(analysis?.atr);if(!Number.isFinite(entry)||entry<=0||!Number.isFinite(qty)||qty<=0)return json(res,400,{error:'約定価格と数量を正しく入力してください'});if(!Number.isFinite(atrNow)||atrNow<=0)return json(res,400,{error:'ATRデータが取得できません。相場データ更新後に登録してください'});const dir=b.side==='buy'?1:-1;position={side:b.side,entry,quantity:qty,atrAtEntry:atrNow,stopLoss:entry-dir*atrNow*1.5,takeProfit1:entry+dir*atrNow*2,takeProfit2:entry+dir*atrNow*3,updatedAt:new Date().toISOString()};}await savePosition();broadcast({type:'position',data:position});return json(res,200,{ok:true,position})}catch(e){return json(res,400,{error:e.message})}}if(req.method==='GET'&&u.pathname==='/api/calendar'){try{const r=await fetch('https://biquote.io/api/calendar/upcoming?limit=50&countries=US,JP',{cache:'no-store'});if(!r.ok)return json(res,502,{error:'calendar upstream HTTP '+r.status});const d=await r.json();calendarItems=Array.isArray(d)?d:[];return json(res,200,d)}catch(e){return json(res,502,{error:e.message})}}if(req.method==='POST'&&u.pathname==='/api/subscribe'){try{const b=await readBody(req);if(!b.subscription?.endpoint||!b.subscription?.keys)return json(res,400,{error:'invalid subscription'});subscriptions=subscriptions.filter(x=>(x.subscription||x).endpoint!==b.subscription.endpoint);subscriptions.push({subscription:b.subscription,preferences:b.preferences||{buy:true,sell:true,trend:true}});await saveSubs();return json(res,201,{ok:true})}catch(e){return json(res,400,{error:e.message})}}if(req.method==='POST'&&u.pathname==='/api/unsubscribe'){try{const b=await readBody(req);subscriptions=subscriptions.filter(x=>(x.subscription||x).endpoint!==b.endpoint);await saveSubs();return json(res,200,{ok:true})}catch(e){return json(res,400,{error:e.message})}}if(req.method==='GET'){let p=decodeURIComponent(u.pathname==='/'?'/index.html':u.pathname);if(p.includes('..'))return json(res,400,{error:'bad path'});const file=path.join(ROOT,p);try{const data=await fs.readFile(file);res.writeHead(200,{'content-type':mime[path.extname(file)]||'application/octet-stream','cache-control':p==='/sw.js'?'no-cache':'public, max-age=60'});return res.end(data)}catch{return json(res,404,{error:'not found'})}}return json(res,404,{error:'not found'})});
 const wss=new WebSocketServer({noServer:true});server.on('upgrade',(req,socket,head)=>{const u=new URL(req.url,'http://localhost');if(u.pathname!=='/stream'){socket.destroy();return}wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req))});wss.on('connection',ws=>{clients.add(ws);ws.send(JSON.stringify({type:'state',data:{feed:feedState}}));if(latestTick)ws.send(JSON.stringify({type:'tick',data:latestTick}));ws.send(JSON.stringify({type:'analysis',data:analysis}));ws.on('close',()=>clients.delete(ws))});
-server.listen(PORT,'0.0.0.0',()=>console.log(`FX TRADE ASSIST v4.2.1 MARKET INTELLIGENCE FIX listening on ${PORT}`));startFeed();analyze();refreshCalendar();refreshNews().catch(e=>console.error('news refresh:',e.message));setInterval(refreshNews,600000);setInterval(analyze,30000);setInterval(refreshCalendar,900000);setInterval(checkEconomicAlerts,30000);let watchdogBusy=false;setInterval(async()=>{const last=latestTick?.receivedAt?Date.parse(latestTick.receivedAt):serverStartedAt;const staleMs=Date.now()-last;if(staleMs>45000&&!watchdogBusy){watchdogBusy=true;console.warn('Tick watchdog: stale tick detected, restarting feed',Math.floor(staleMs/1000),'sec');feedState='stale';broadcast({type:'state',data:{feed:feedState,staleSeconds:Math.floor(staleMs/1000)}});const old=feedConnection;feedConnection=null;feedRestartCount++;try{if(old)await old.stop()}catch(e){console.warn('watchdog stop:',e.message)}finally{startFeed();watchdogBusy=false}}},20000);
+server.listen(PORT,'0.0.0.0',()=>console.log(`FX TRADE ASSIST v4.2.2 JAPANESE NEWS listening on ${PORT}`));startFeed();analyze();refreshCalendar();refreshNews().catch(e=>console.error('news refresh:',e.message));setInterval(refreshNews,600000);setInterval(analyze,30000);setInterval(refreshCalendar,900000);setInterval(checkEconomicAlerts,30000);let watchdogBusy=false;setInterval(async()=>{const last=latestTick?.receivedAt?Date.parse(latestTick.receivedAt):serverStartedAt;const staleMs=Date.now()-last;if(staleMs>45000&&!watchdogBusy){watchdogBusy=true;console.warn('Tick watchdog: stale tick detected, restarting feed',Math.floor(staleMs/1000),'sec');feedState='stale';broadcast({type:'state',data:{feed:feedState,staleSeconds:Math.floor(staleMs/1000)}});const old=feedConnection;feedConnection=null;feedRestartCount++;try{if(old)await old.stop()}catch(e){console.warn('watchdog stop:',e.message)}finally{startFeed();watchdogBusy=false}}},20000);
