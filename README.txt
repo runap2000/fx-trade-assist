@@ -1,4 +1,4 @@
-FX TRADE ASSIST v5.0.0 - INTEGRATED RELEASE
+FX TRADE ASSIST v5.0.1 - VERSION DISPLAY FIX
 ================================================
 
 この版はv4.6.0を基準に、既存機能を維持しながら複数の改善領域を統合したリリース候補です。
@@ -59,3 +59,11 @@ FX TRADE ASSIST v5.0.0 - INTEGRATED RELEASE
 - ポジション登録はアプリ内の管理用です。実際の口座の注文・決済は手動で確認してください。
 - サーバー側の永続データはRailway Volumeの設定に依存します。
 - 今回のソース確認・構文テストは実施対象ですが、Railway本番、biquote実API、Android実機での稼働確認は別途必要です。
+
+
+v5.0.1 修正履歴
+---------------
+- 画面タイトル・画面上部のバージョン表示をv5.0.1に統一。
+- サーバー起動ログのバージョン表示をv5.0.1に統一。
+- package.jsonのversionを5.0.1に更新。
+- Service Workerキャッシュ名をv5.0.1用に更新。

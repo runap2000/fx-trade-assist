@@ -1,6 +1,6 @@
 {
   "name": "fx-trade-assist",
-  "version": "5.0.0",
+  "version": "5.0.1",
   "private": true,
   "type": "module",
   "scripts": {
