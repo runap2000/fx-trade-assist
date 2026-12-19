@@ -1,0 +1,49 @@
+name: FX TRADE ASSIST Android v7
+on:
+  push:
+    branches: [android/v7.0.0]
+    paths:
+      - FX_TRADE_ASSIST_v7.0.0_ANDROID_PROJECT.zip
+      - .github/workflows/android-v7.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unpack Android project
+        run: unzip -q FX_TRADE_ASSIST_v7.0.0_ANDROID_PROJECT.zip
+      - name: Verify v6 engine and Android bridge
+        run: node --test android-edition/tests/compat.test.mjs
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Build and lint
+        working-directory: android-edition
+        run: gradle --no-daemon assembleDebug lintDebug testDebugUnitTest
+      - name: Verify APK signature
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose android-edition/app/build/outputs/apk/debug/app-debug.apk
+          cp android-edition/app/build/outputs/apk/debug/app-debug.apk FX_TRADE_ASSIST_v7.0.0_ANDROID_TEST.apk
+          sha256sum FX_TRADE_ASSIST_v7.0.0_ANDROID_TEST.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FX_TRADE_ASSIST_v7.0.0_ANDROID_TEST
+          path: |
+            FX_TRADE_ASSIST_v7.0.0_ANDROID_TEST.apk
+            SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error
