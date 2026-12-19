@@ -1,11 +1,13 @@
 {
   "name": "fx-trade-assist",
-  "version": "5.0.8",
+  "version": "6.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "vapid": "node generate-vapid.js"
+    "vapid": "node generate-vapid.js",
+    "test": "node --test",
+    "backtest": "node backtest.js"
   },
   "engines": {
     "node": ">=22"
