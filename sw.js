@@ -1,5 +1,5 @@
-const CACHE='fx-assist-v6-static';
-self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/style.css','/app.js','/icon.png','/icon-512.png','/manifest.webmanifest'])))});
+const CACHE='fx-assist-v6-static-icon-20261221';
+self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/style.css','/app.js','/icon.png','/icon-512.png','/icon.png?v=20261221','/icon-512.png?v=20261221','/manifest.webmanifest'])))});
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const key of await caches.keys())if(key.startsWith('fx-assist-')&&key!==CACHE)await caches.delete(key);await self.clients.claim()})()));
 // Never cache authenticated documents, quotes, API responses, or orders.
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method==='GET'&&u.origin===location.origin&&['/style.css','/app.js','/icon.png','/icon-512.png','/manifest.webmanifest'].includes(u.pathname))e.respondWith(fetch(e.request).then(r=>{if(r.ok){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy))}return r}).catch(async()=>await caches.match(e.request)||Response.error()))});
