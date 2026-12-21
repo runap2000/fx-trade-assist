@@ -39,6 +39,15 @@ export function reversalWatch(bars,trends,q,{live=true,maxSpread=.03}={}){
 }
 function jaBoundary(b,k){return k==='high'?Math.max(...b.map(x=>x.high)):Math.min(...b.map(x=>x.low))}
 
+// Closed interval intersection: touching endpoints also count, never force a direction.
+export function zoneOverlap(zones){
+ const b=zones?.buy,s=zones?.sell;
+ const valid=z=>price(z?.low)&&price(z?.high)&&z.low<=z.high;
+ if(!valid(b)||!valid(s))return null;
+ const low=Math.max(b.low,s.low),high=Math.min(b.high,s.high);
+ return low<=high?{low,high}:null;
+}
+
 // Keep reference zones tied to confirmed market structure, never fabricate
 // prices when no nearby support/resistance is present. No orders/SL/TP.
 export function marketWatch(bars,trends,structure,q,{live=true,maxSpread=.03}={}){
@@ -65,7 +74,8 @@ export function marketWatch(bars,trends,structure,q,{live=true,maxSpread=.03}={}
   const low=round(ref.value-half),high=round(ref.value+half);
   return {low,high,source:ref.source,status:q.mid>=low&&q.mid<=high?'価格帯内':side==='buy'?'下方の監視帯':'上方の監視帯',distancePips:round(Math.max(0,side==='buy'?(q.mid-high)/.01:(low-q.mid)/.01),1)};
  };
- return {label,direction,zones:{buy:zone('buy'),sell:zone('sell')},reason:'確定足EMA・支持抵抗の近傍（15分ATR±0.2倍）。到達しても売買条件成立ではありません。'};
+ const zones={buy:zone('buy'),sell:zone('sell')};
+ return {label,direction,zones,overlap:zoneOverlap(zones),reason:'確定足EMA・支持抵抗の近傍（15分ATR±0.2倍）。到達しても売買条件成立ではありません。'};
 }
 
 // Two consecutive valid evaluations for early warning, instant escalation,

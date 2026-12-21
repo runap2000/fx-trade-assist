@@ -61,3 +61,32 @@ test('storage failure cannot advance sample count',async t=>{
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fx-lead-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
  const s=new LeadStudy(dir);await fs.mkdir(s.file);assert.equal(await s.sample(async()=>market(T),()=>true,()=>T),false);assert.equal(s.rows,0);assert.equal(s.state,'storage-error');
 });
+
+test('overlap observations and subsequent movement distinguish legacy, inside, outside and disjoint',()=>{
+ const s=new LeadStudy('/unused');
+ const rows=Array.from({length:7},(_,i)=>observation(market(T+i*INTERVAL,160+(i===0?.02:i===1?0:i*.02),1+i*.0002),T+i*INTERVAL));
+ // 0 is legacy, 1 is inside and followed by an upward reversal; 2 outside; 3 disjoint; 4 one; 5 none; 6 unavailable.
+ rows[1].z=[[159.99,160.02],[160,160.03]];
+ rows[2].z=[[159.99,160.02],[160,160.03]];
+ rows[3].z=[[159.99,160.02],[160.05,160.09]];
+ rows[4].z=[null,[160.05,160.09]];rows[5].z=[null,null];rows[6].z=null;
+ for(const r of rows)s.ingest(r);
+ assert.deepEqual(s.zoneStudy,{samples:6,unavailable:1,none:1,one:1,disjoint:1,overlapOutside:1,inside:1});
+ const h=s.zoneResults['30s'];assert.equal(h.inside.n,1);assert.equal(h.inside.up,1);assert.equal(h.inside.reversal,1);
+ assert.equal(h.overlapOutside.n,1);assert.equal(h.disjoint.n,1);
+ assert.equal(s.summary().zoneStudy.samples,6);
+});
+
+test('new zone metadata replays without losing or reclassifying old observations',async t=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'fx-zone-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const s=await LeadStudy.open(dir);let time=T;
+ const getter=async()=>market(time,160,1);
+ assert.equal(await s.sample(getter,()=>true,()=>time),true);
+ time+=INTERVAL;
+ assert.equal(await s.sample(getter,()=>true,()=>time,()=>[[159.99,160.01],[160,160.02]]),true);
+ time+=INTERVAL;
+ assert.equal(await s.sample(getter,()=>true,()=>time,()=>{throw Error('metadata only')}),true);
+ const r=await LeadStudy.open(dir);
+ assert.equal(r.rows,3);assert.deepEqual(r.zoneStudy,s.zoneStudy);assert.equal(r.zoneStudy.inside,1);assert.equal(r.zoneStudy.unavailable,1);
+ assert.deepEqual(r.report().results,s.report().results);assert.deepEqual(r.zoneResults,s.zoneResults);
+});

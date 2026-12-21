@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reversalWatch,marketWatch,reversalNotifier} from './market-watch.js';
+import {reversalWatch,marketWatch,reversalNotifier,zoneOverlap} from './market-watch.js';
 import {ema} from './engine.js';
 const b=Array.from({length:100},(_,i)=>{const close=160+i*.015;return {time:i*300000,open:close-.012,high:close+.008,low:close-.02,close}});
 const m=b.map((x,i)=>({...x,time:i*900000}));
@@ -39,4 +39,14 @@ test('reversal alert requires two evaluations at early level, escalates, suppres
  assert.equal(send({...w,level:2},15000),true);assert.equal(send({...w,level:2},20000),false);
  send(null,25000);assert.equal(send(w,30000),false);assert.equal(send(w,35000),false);
  send(null,1000000);assert.equal(send(w,1000005),false);assert.equal(send(w,1000010),true);
+});
+
+test('price band overlap uses closed intersection including touching boundary',()=>{
+ const z=(low,high)=>({low,high});
+ assert.deepEqual(zoneOverlap({buy:z(161.702,161.729),sell:z(161.719,161.746)}),z(161.719,161.729));
+ assert.deepEqual(zoneOverlap({buy:z(160,161),sell:z(161,162)}),z(161,161));
+ assert.deepEqual(zoneOverlap({buy:z(160,163),sell:z(161,162)}),z(161,162));
+ assert.equal(zoneOverlap({buy:z(160,161),sell:z(162,163)}),null);
+ assert.equal(zoneOverlap({buy:null,sell:z(161,162)}),null);
+ assert.equal(zoneOverlap({buy:z(162,161),sell:z(161,162)}),null);
 });

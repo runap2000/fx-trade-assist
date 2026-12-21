@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import {createReadStream} from 'node:fs';
 import {createInterface} from 'node:readline';
 import path from 'node:path';
+import {zoneOverlap} from './market-watch.js';
 
 export const SYMBOLS=['USDJPY','EURUSD','GBPUSD','USDCHF','AUDUSD','NZDUSD','USDCAD','DXY','US500','XAUUSD'];
 export const INTERVAL=30000,MAX_ROWS=40320,MAX_AGE=14*86400000;
@@ -36,9 +37,25 @@ function models(a,b){
  return Object.fromEntries(MODELS.map((s,i)=>[s,[fx.every(x=>x!==null)?fx.reduce((a,b)=>a+b,0)/6:null,...fx,dxy,us,us===null?null:-us,gold,gold===null?null:-gold][i]]));
 }
 const counts=()=>({eligible:0,actualMoved:0,predicted:0,directionN:0,directionHit:0,noMove:0,baselineN:0,baselineHit:0,matchedHit:0,actualReversal:0,reversalPredicted:0,reversalHit:0,reversalFalse:0});
+// New optional per-row metadata. Old observations remain valid but are not
+// counted as overlap observations. Classify only when the sampled USD/JPY is valid.
+const validRange=z=>z===null||Array.isArray(z)&&z.length===2&&z.every(validPrice)&&z[0]<=z[1];
+export function classifyZone(r){
+ if(!Object.hasOwn(r,'z'))return 'legacy';
+ if(!r.q[0]||!Array.isArray(r.z)||r.z.length!==2||!r.z.every(validRange))return 'unavailable';
+ const [b,s]=r.z;
+ if(!b&&!s)return 'none';
+ if(!b||!s)return 'one';
+ const overlap=zoneOverlap({buy:{low:b[0],high:b[1]},sell:{low:s[0],high:s[1]}});
+ if(!overlap)return 'disjoint';
+ return r.q[0][0]>=overlap.low&&r.q[0][0]<=overlap.high?'inside':'overlapOutside';
+}
+const zoneCounts=()=>({samples:0,unavailable:0,none:0,one:0,disjoint:0,overlapOutside:0,inside:0});
+const zoneOutcome=()=>({n:0,up:0,down:0,flat:0,reversal:0,reversalN:0});
 export class LeadStudy{
  constructor(dir){
   this.file=path.join(dir,'lead-study-v1.jsonl');this.rows=0;this.complete=0;this.valid=SYMBOLS.map(()=>0);this.first=null;this.last=null;this.lastSlot=-1;this.window=new Map();this.daily={};this.state='waiting';this.lastError=null;this.failures=0;this.busy=false;this.retry=0;this.bytes=0;
+  this.zoneStudy=zoneCounts();this.zoneDaily={};this.zoneResults=Object.fromEntries(Object.keys(HORIZONS).map(h=>[h,Object.fromEntries(['inside','overlapOutside','disjoint'].map(k=>[k,zoneOutcome()]))]));
   this.results=Object.fromEntries(Object.keys(HORIZONS).map(h=>[h,Object.fromEntries(MODELS.map(m=>[m,counts()]))]));
  }
  static async open(dir){
@@ -61,6 +78,8 @@ export class LeadStudy{
   for(let i=0;i<SYMBOLS.length;i++)if(r.q[i])this.valid[i]++;
   const d=this.daily[day(r.t)]??={samples:0,usd:0,complete:0};d.samples++;if(r.q[0])d.usd++;
   if(r.q.every(Boolean)){this.complete++;d.complete++}
+  const zoneClass=classifyZone(r);
+  if(zoneClass!=='legacy'){const z=this.zoneDaily[day(r.t)]??=zoneCounts();for(const c of [this.zoneStudy,z]){c.samples++;c[zoneClass]++}}
   this.window.set(r.slot,r);for(const k of this.window.keys())if(k<r.slot-31)this.window.delete(k);
   if(!r.q[0])return;
   for(const [label,h] of Object.entries(HORIZONS)){
@@ -71,6 +90,8 @@ export class LeadStudy{
    for(let k=baseSlot+1;k<=r.slot;k++)if(!consecutive(this.window.get(k-1),this.window.get(k),0)){intact=false;break}
    if(!intact)continue;
    const prior=sign(base.q[0][0]-prev.q[0][0],.01),actual=sign(r.q[0][0]-base.q[0][0],.01);
+   const z=this.zoneResults[label][classifyZone(base)];
+   if(z){z.n++;z[actual>0?'up':actual<0?'down':'flat']++;if(prior){z.reversalN++;if(actual===-prior)z.reversal++}}
    for(const [model,x] of Object.entries(models(prev,base))){
     if(x===null)continue;
     const c=this.results[label][model],pred=sign(x,.5);c.eligible++;
@@ -88,7 +109,7 @@ export class LeadStudy{
   if(this.rows>=MAX_ROWS||this.bytes>=40*1024*1024||this.first!==null&&now-this.first>=MAX_AGE){this.state='complete';return true}
   return false;
  }
- async sample(getJSON,isOpen,now=Date.now){
+ async sample(getJSON,isOpen,now=Date.now,zoneAt){
   if(this.busy||this.stopped(now()))return false;
   if(!isOpen()){this.state='market-closed';return false}
   if(now()<this.retry)return false;
@@ -98,17 +119,20 @@ export class LeadStudy{
    try{const raw=await getJSON(URL,4000);row=observation(raw,now());this.lastError=null;this.failures=0}
    catch(e){this.failures++;this.lastError='検証データ取得失敗';this.state='feed-error';this.retry=now()+Math.min(300000,30000*2**Math.min(this.failures,4));if(this.failures===1)console.warn('Lead study feed:',e.message);return false}
    if(!isOpen()||this.stopped(row.t)||row.slot<=this.lastSlot)return false;
+   // A metadata failure must not interrupt the existing market study.
+   if(typeof zoneAt==='function'){try{row.z=zoneAt(row)??null}catch{row.z=null}}
    const line='\n'+JSON.stringify(row)+'\n';
    try{await fs.appendFile(this.file,line,{encoding:'utf8',mode:0o600});this.bytes+=Buffer.byteLength(line)}
    catch(e){this.state='storage-error';this.lastError='検証データ保存失敗';console.error('Lead study storage:',e.message);return false}
    this.ingest(row);this.state=row.q[0]?'collecting':'waiting-quotes';
-   if(this.rows%10===1)console.info('Lead study:',JSON.stringify(this.summary()));
+   if(this.rows%10===1||this.zoneStudy.samples===1)console.info('Lead study:',JSON.stringify(this.summary()));
+   if(this.rows%120===0)console.info('Overlap study comparison:',JSON.stringify({samples:this.zoneStudy.samples,results:this.zoneResults}));
    if(this.rows%120===0)for(const [h,models] of Object.entries(this.results))console.info('Lead study comparison:',JSON.stringify({h,samples:this.rows,day:day(row.t),models}));
    return true;
   }finally{this.busy=false}
  }
  summary(){
-  return {state:this.state,samples:this.rows,complete:this.complete,usd:this.valid[0],valid:this.valid.filter(x=>x>0).length,first:this.first,last:this.last,days:Object.keys(this.daily).length,bytes:this.bytes,lastError:this.lastError,basket:Object.fromEntries(Object.keys(HORIZONS).map(h=>{const {directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}=this.results[h]['USD-exJPY'];return [h,{directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}]}))};
+  return {state:this.state,samples:this.rows,complete:this.complete,usd:this.valid[0],valid:this.valid.filter(x=>x>0).length,first:this.first,last:this.last,days:Object.keys(this.daily).length,bytes:this.bytes,lastError:this.lastError,zoneStudy:{...this.zoneStudy},zoneResults:this.zoneResults,basket:Object.fromEntries(Object.keys(HORIZONS).map(h=>{const {directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}=this.results[h]['USD-exJPY'];return [h,{directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}]}))};
  }
- report(){return {...this.summary(),symbols:SYMBOLS,validCounts:Object.fromEntries(SYMBOLS.map((s,i)=>[s,this.valid[i]])),daily:this.daily,models:MODELS,results:this.results,intervalMs:INTERVAL,maxRows:MAX_ROWS,maxDays:14}}
+ report(){return {...this.summary(),symbols:SYMBOLS,validCounts:Object.fromEntries(SYMBOLS.map((s,i)=>[s,this.valid[i]])),daily:this.daily,zoneDaily:this.zoneDaily,models:MODELS,results:this.results,intervalMs:INTERVAL,maxRows:MAX_ROWS,maxDays:14}}
 }

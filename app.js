@@ -50,6 +50,13 @@ function renderMarketWatch(a){
  for(const [key,id] of [['buy','buyZone'],['sell','sellZone']]){
   const z=m?.zones?.[key];set(id,z?fmt(z.low)+'〜'+fmt(z.high):'---');set(id+'Reason',z?z.source+' · '+z.status:m?.zones?'近傍の有効水準なし':'確認中');
  }
+ // Use the latest live mid for membership; the server computes the interval.
+ const overlap=m?.zones&&m.overlap;
+ if($('zoneOverlap')){
+  $('zoneOverlap').hidden=!overlap;
+  if(overlap){const mid=liveQuote?.mid,inside=num(mid)&&mid>=overlap.low&&mid<=overlap.high;
+   notice('zoneOverlap','買い・売り監視帯の重複：'+fmt(overlap.low)+'〜'+fmt(overlap.high)+'（'+(inside?'現在価格は重複帯内':'現在価格は重複帯外')+'）。方向を決める水準ではありません。',true)}
+ }
  set('watchNote',m?.reason||'監視価格帯は参考水準。到達しても売買判定は成立しません。');
  const key=w?.level?w.direction+'|'+w.level:'';
  if(key&&previousReversal!==null&&key!==previousReversal&&Date.now()-lastReversalSound>=15000){if(soundEnabled)playSound('reversal');lastReversalSound=Date.now()}previousReversal=key;
@@ -82,6 +89,11 @@ function renderLeadStudy(d){
  pill('leadStudyState',connected?(labels[d.state]||'確認中'):'接続確認中',!connected?'neutral':d.state==='collecting'?'ok':d.state.endsWith('error')?'warn':'neutral');
  set('leadStudySummary','観測 '+d.samples+'回 ／ 10銘柄すべて有効 '+d.complete+'回');
  set('leadStudyCoverage','有効ドル円 '+d.usd+'回・観測日 '+d.days+'日・保存 '+(d.bytes/1048576).toFixed(2)+'MB'+(d.last?'・最終 '+new Date(d.last).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'}):'')+(d.lastError?'・'+d.lastError:''));
+ const z=d.zoneStudy;
+ if($('overlapStudySummary')){
+  const both=z?(z.inside+z.overlapOutside+z.disjoint):0,overlaps=z?(z.inside+z.overlapOutside):0;
+  set('overlapStudySummary',z?.samples?'重複検証：両帯有効 '+both+'回・重複 '+overlaps+'回'+(both?'（'+Math.round(100*overlaps/both)+'%）':'')+'・帯内 '+z.inside+'回 ／ 片側 '+z.one+'回・両側なし '+z.none+'回・判定不可 '+z.unavailable+'回':'重複検証：追加後の記録待ち');
+ }
  root.replaceChildren();
  for(const [h,label] of [['30s','30秒後'],['1m','1分後'],['5m','5分後'],['15m','15分後']]){
   const c=d.basket?.[h];if(!c)continue;
@@ -89,6 +101,18 @@ function renderLeadStudy(d){
   const note=el('div','muted','反転警戒の検証 '+c.reversalPredicted+'件・成立 '+c.reversalHit+'件・不成立 '+c.reversalFalse+'件');root.append(note);
  }
  const n=el('p','muted','上記は円を除く6通貨ペアのドル変化を使用した仮説の集計。最低サンプル数の到達だけでは有効性を証明できません。');root.append(n);
+ if(d.zoneResults){
+  root.append(el('h3','','重複帯のその後'));
+  for(const [h,label] of [['30s','30秒後'],['1m','1分後'],['5m','5分後'],['15m','15分後']]){
+   const c=d.zoneResults[h];if(!c)continue;
+   root.append(el('div','statusline',label));
+   for(const [k,name] of [['inside','重複帯内'],['overlapOutside','重複帯外'],['disjoint','非重複']]){
+    const v=c[k];if(!v)continue;
+    root.append(el('div','muted',name+'：'+v.n+'件（上昇 '+v.up+'・下落 '+v.down+'・小動き '+v.flat+'）／ 反転 '+v.reversal+'/'+v.reversalN+'件'));
+   }
+  }
+  root.append(el('p','muted','1pip以上の上昇・下落を集計。反転は直前30秒の1pip以上の動きと逆方向の場合。売買判定・勝率ではありません。旧観測は重複の集計外。'));
+ }
 }
 function renderAll(){if(!latest)return;if(latest.version)set('version','v'+latest.version);renderQuote();const a=currentAnalysis();renderDecision(a);renderTechnical(a);renderEvent();renderNews(latest);renderPosition(latestPosition);renderStats(latest);renderDiagnostics(latest.diagnostics,latest.diagnosticHistory||[]);renderLeadStudy(latest.leadStudy);renderSettings(latest.settings);const m=latest.monitor||{};set('monitor','サーバー監視：'+(m.freshAnalysis?'分析更新中':'確認中')+' / 分析 '+(m.analysis??0)+'回 / API '+(m.requests??0)+'回 / エラー '+(m.errors??0)+'回'+(m.lastError?' / 最終エラー：'+m.lastError:''));if(journalRevision!==latest.journalRevision)void loadJournal(latest.journalRevision)}
 function applySnapshot(d){latest=d;liveQuote=d.quote;latestPosition=d.position;serverOffset=d.serverTime-Date.now();packetAt=Date.now();tickValid=!!d.analysis?.ready;renderAll()}

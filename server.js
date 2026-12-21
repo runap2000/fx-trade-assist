@@ -43,7 +43,13 @@ let referenceQuote=null,referenceInFlight=null,lastReferenceAttempt=0,referenceR
 const clients=new Set(),horizons=[['15m',900000],['1h',3600000],['4h',14400000]];
 const getJSON=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(timeout)});if(!r.ok)throw Error('配信サービス HTTP '+r.status);return r.json()};
 const leadStudy=await LeadStudy.open(DIR);
-const sampleLead=()=>leadStudy.sample(getJSON,()=>market==='open'&&!weekend()).catch(e=>console.error('Lead study unexpected:',e.message));
+// Capture the current advisory ranges alongside the batch quote. No new fetches.
+function leadZones(row){
+ const t=row.t,z=state.marketWatch?.zones;
+ if(!row.q[0]||!z||refreshBlocked||!liveQuoteReady(t)||!barsCurrent(barCache,t,0)||t-state.updatedAt<0||t-state.updatedAt>35000||quote?.spread>settings.maxSpread)return null;
+ return [z.buy?[z.buy.low,z.buy.high]:null,z.sell?[z.sell.low,z.sell.high]:null];
+}
+const sampleLead=()=>leadStudy.sample(getJSON,()=>market==='open'&&!weekend(),Date.now,leadZones).catch(e=>console.error('Lead study unexpected:',e.message));
 const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.0.1'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
 const nyParts=(now=Date.now())=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
 const weekend=weekendClosed;
@@ -73,7 +79,7 @@ function snapshot(){
   const id=ev.level!=='none'?'event':!newsAllowsDirection(ns,a.direction)?'news':quote.spread>settings.maxSpread?'spread':'data';
   a={...a,ready:false,state:'blocked',signal:'新規見送り',plan:null,previewPlan:null,checks:(a.checks||[]).map(c=>c.id===id?{...c,pass:false,detail:reason}:c),reasons:[reason]};
  }
- if(!liveQuoteReady(now)||!barsCurrent(barCache,now,0)||now-a.updatedAt>35000||quote?.spread>settings.maxSpread)a={...a,earlyReversal:null,marketWatch:a.marketWatch?{...a.marketWatch,zones:null,reason:'最新価格・確定足またはスプレッド確認中'}:null};
+ if(!liveQuoteReady(now)||!barsCurrent(barCache,now,0)||now-a.updatedAt>35000||quote?.spread>settings.maxSpread)a={...a,earlyReversal:null,marketWatch:a.marketWatch?{...a.marketWatch,zones:null,overlap:null,reason:'最新価格・確定足またはスプレッド確認中'}:null};
  const freshAnalysis=fresh&&now-state.updatedAt<=90000;
  return {version:VERSION,analysis:a,quote:displayQuote(quote,referenceQuote,market,now),lastQuoteAt:displayQuote(quote,referenceQuote,market,now)?.time??null,feed,market,event:ev,news:{...news,...ns,items:news.items.slice(0,8)},position:positionView(),settings,leadStudy:leadStudy.summary(),diagnostics:diagnosticDays[jstDay(now)]??null,diagnosticHistory:Object.values(diagnosticDays).sort((a,b)=>b.date.localeCompare(a.date)),stats:stats(journal.filter(x=>x.version===VERSION)),legacyStats:stats(journal.filter(x=>x.version!==VERSION)),forecastStats:forecastStats(),journalRevision,sessions:sessions(now),monitor:{...metrics,analysisAge:lastAnalysisAt?now-lastAnalysisAt:null,lastError:lastAnalysisError,uptime:Math.floor((now-started)/1000),freshAnalysis,liveTickAge:quote?Math.max(0,now-quote.time):null,lastStreamReceiveAge:lastStreamAt?now-lastStreamAt:null,referenceAge:referenceQuote?Math.max(0,now-referenceQuote.time):null,quoteSource:displayQuote(quote,referenceQuote,market,now)?.source??null,background:true,pushReady,subscriptions:subscriptions.length},serverTime:now};
 }
