@@ -1,5 +1,5 @@
 /** Pure, deterministic market analysis; no API or order execution. All prices JPY. */
-export const VERSION='6.0.0';
+export const VERSION='6.0.1';
 export const PIP=.01;
 export const TF={'5m':300000,'15m':900000,'1h':3600000};
 export const DEFAULTS={balance:50000,available:50000,limit:500,minTarget:30,maxTarget:50,maxSpread:.03,slippage:.01,marginReserve:.5};
@@ -18,6 +18,23 @@ export function validQuote(q,now=Date.now(),{requireMarket=false,maxAge=45000}={
  if(q.mid!=null&&(!price(q.mid)||Math.abs(q.mid-mid)>.02))return null;
  return {symbol:'USDJPY',bid,ask,mid,spread:ask-bid,time,receivedAt:new Date(now).toISOString()};
 }
+const nyClock=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+export function weekendClosed(now=Date.now()){
+ const p=Object.fromEntries(nyClock.formatToParts(new Date(now)).map(x=>[x.type,x.value])),m=Number(p.hour)*60+Number(p.minute);
+ return p.weekday==='Sat'||p.weekday==='Fri'&&m>=1020||p.weekday==='Sun'&&m<1020;
+}
+function scheduledGap(from,to,interval){
+ const count=Math.round((to-from)/interval)-1;
+ if(count<1||count>1000||Math.abs((to-from)/interval-Math.round((to-from)/interval))>1e-6)return false;
+ for(let t=from+interval;t<to;t+=interval)if(!weekendClosed(t)||!weekendClosed(t+interval-1))return false;
+ return true;
+}
+export function barsCurrent(bars,now=Date.now(),grace=60000){
+ return Object.entries(TF).every(([k,interval])=>{
+  const last=bars?.[k]?.at(-1)?.time;
+  return Number.isFinite(last)&&last+interval<=now&&now-last<2*interval+grace;
+ });
+}
 export function cleanBars(input,interval,now=Date.now()){
  if(!Array.isArray(input))throw Error('ローソク足データ形式が不正');
  const map=new Map();
@@ -33,7 +50,7 @@ export function cleanBars(input,interval,now=Date.now()){
  if(bars.length<60)throw Error('確定ローソク足の本数不足');
  if(now-bars.at(-1).time>interval*2.5+60000)throw Error('確定ローソク足の更新が停止');
  // Reject gaps in latest 4 bars, avoid interpreting sparse data as a normal chart.
- for(let i=bars.length-3;i<bars.length;i++)if(bars[i].time-bars[i-1].time>interval*1.5)throw Error('直近ローソク足に欠落');
+ for(let i=bars.length-3;i<bars.length;i++)if(bars[i].time-bars[i-1].time>interval*1.5&&!scheduledGap(bars[i-1].time,bars[i].time,interval))throw Error('直近ローソク足に欠落');
  return bars;
 }
 export function ema(a,n){if(a.length<n)return NaN;let v=average(a.slice(0,n));const k=2/(n+1);for(const x of a.slice(n))v=x*k+v*(1-k);return v}
@@ -83,23 +100,33 @@ export function sizing(entry,stop,s){
  const units=Math.max(0,Math.min(maxRisk,maxMargin));
  return {units,lot:units/10000,loss:Math.ceil(units*risk),margin:Math.ceil(units*perUnitMargin),riskPips:round(risk/PIP,1),marginCap:maxMargin,riskCap:maxRisk};
 }
-export function tradePlan(side,q,a,st,s){
+export function tradePlan(side,q,a,st,s,{hourAtr=null,hourStructure=null,aligned=false}={}){
  const sg=side==='buy'?1:-1,entry=side==='buy'?q.ask:q.bid,exit=side==='buy'?q.bid:q.ask;
- // Plan distances measured from executable entry and exit prices, including spread.
- const sl=round(exit-sg*a*1.5),targetAtr=entry+sg*a*2.5;
- const structural=(side==='buy'?st.resistances:st.supports).find(p=>(p-entry)*sg>0);
- const target=sg===1?Math.min(targetAtr,entry+s.maxTarget*PIP,structural??Infinity):Math.max(targetAtr,entry-s.maxTarget*PIP,structural??-Infinity);
- const tp1=round(target),tp2=round(entry+sg*Math.min(a*3.5,s.maxTarget*PIP));
+ // A short entry can be held for minutes to hours. Use the wider confirmed hourly range
+ // only on aligned timeframes, never manufacture the configured minimum or cross a barrier.
+ const hourly=aligned&&finite(hourAtr)&&hourAtr>0?hourAtr*1.5:0;
+ const atrCap=Math.max(a*2.5,hourly),horizon=hourly>a*2.5?'1h':'15m';
+ const levels=side==='buy'?'resistances':'supports';
+ const barriers=[...(st[levels]||[]),...(horizon==='1h'?hourStructure?.[levels]||[]:[])].filter(p=>price(p)&&(p-exit)*sg>0);
+ const structural=barriers.length?(side==='buy'?Math.min(...barriers):Math.max(...barriers)):null;
+ const structureCap=structural===null?Infinity:Math.max(0,(structural-entry)*sg);
+ const cap=Math.min(atrCap,s.maxTarget*PIP,structureCap);
+ // Round targets toward entry, and stops away from entry to avoid exceeding constraints.
+ const toward=x=>sg===1?Math.floor((x+1e-9)*1000)/1000:Math.ceil((x-1e-9)*1000)/1000;
+ const away=x=>sg===1?Math.floor((x+1e-9)*1000)/1000:Math.ceil((x-1e-9)*1000)/1000;
+ const sl=away(exit-sg*a*1.5),tp1=toward(entry+sg*cap);
+ const tp2=toward(entry+sg*Math.min(Math.max(atrCap,a*3.5,aligned&&finite(hourAtr)?hourAtr*2:0),s.maxTarget*PIP,structureCap));
  const risk=(entry-sl)*sg+s.slippage,reward=(tp1-entry)*sg-s.slippage,rr=risk>0?reward/risk:0;
  const pips=(tp1-entry)*sg/PIP,quantity=sizing(entry,sl,s);
  const valid=price(sl)&&price(tp1)&&risk>0&&reward>0&&rr>=1.3&&pips+1e-6>=s.minTarget&&quantity.units>=1000&&tp1*sg>entry*sg&&sl*sg<entry*sg;
- return {entry,sl,tp1,tp2,rr:round(rr,2),pips:round(pips,1),riskPips:round(risk/PIP,1),quantity,valid,checks:{rr:rr>=1.3,target:pips+1e-6>=s.minTarget,quantity:quantity.units>=1000}};
+ const bottleneck=structureCap<=atrCap&&structureCap<=s.maxTarget*PIP?'支持・抵抗':atrCap<=s.maxTarget*PIP?'ATR値幅':'最大目標';
+ return {entry,sl,tp1,tp2,rr:round(rr,2),pips:round(Math.max(0,pips),1),riskPips:round(risk/PIP,1),quantity,valid,horizon,atrCapPips:round(atrCap/PIP,1),structural,structureCapPips:Number.isFinite(structureCap)?round(structureCap/PIP,1):null,bottleneck,checks:{rr:rr>=1.3,target:pips+1e-6>=s.minTarget,quantity:quantity.units>=1000}};
 }
 export function eventTime(e){return timestamp(e?.time??e?.timestamp??e?.date??e?.datetime??e?.releaseTime??e?.release_time??e?.utcDate??e?.eventTime??e?.event_time)}
 export function eventState(events,updatedAt,now=Date.now(),error=null){
  const known=!error&&Number.isFinite(updatedAt)&&now-updatedAt<20*60000;
  const sorted=events.filter(e=>Number.isFinite(eventTime(e))).sort((a,b)=>eventTime(a)-eventTime(b));
- const active=sorted.find(e=>eventTime(e)>=now-15*60000&&eventTime(e)<=now+30*60000);
+ const active=sorted.filter(e=>eventTime(e)>=now-15*60000&&eventTime(e)<=now+30*60000).sort((a,b)=>Number(eventTime(b)<=now+5*60000)-Number(eventTime(a)<=now+5*60000)||Math.abs(eventTime(a)-now)-Math.abs(eventTime(b)-now))[0];
  const next=sorted.find(e=>eventTime(e)>now);
  if(!known)return {level:'unknown',label:'経済指標を確認できません',next:next??null};
  if(active){const t=eventTime(active),name=active.name??active.title??'経済指標';return {level:t<=now+5*60000?'high':'warning',label:t<=now?'発表後15分の警戒：'+name:'発表前の警戒：'+name,next:next??null,event:active}}
@@ -117,7 +144,9 @@ export function classifyNews(title){
  if(/(?:yen|jpy) (?:falls|drops|weakens)/.test(t))s++;
  return clamp(s,-2,2);
 }
-export function analyzeMarket({bars,quote,settings=DEFAULTS,event,news={known:false,score:0},now=Date.now()}){
+const directionJa=d=>d==='buy'?'上向き':d==='sell'?'下向き':'横ばい';
+export function newsAllowsDirection(news,direction){return !!news?.known&&!(direction==='buy'&&news.score<=-1.5||direction==='sell'&&news.score>=1.5)}
+export function analyzeMarket({bars,quote,settings=DEFAULTS,event,news={known:false,score:0},now=Date.now(),priceLive=true,dataDetail=null}){
  const b=bars['15m'],ts=Object.fromEntries(Object.keys(TF).map(k=>[k,trend(bars[k])])),a=atr(b),c=b.map(x=>x.close),r7=rsi(c,7),r14=rsi(c,14),r42=rsi(c,42),st=stoch(b),q=quote;
  if(!q||![a,r7,r14,r42,st.k,st.d,st.pk,st.pd].every(Number.isFinite)||a<=0)throw Error('分析データ不足');
  const dirs=Object.values(ts).map(t=>t.direction),side=dirs.every(d=>d==='buy')?'buy':dirs.every(d=>d==='sell')?'sell':'neutral';
@@ -144,19 +173,20 @@ export function analyzeMarket({bars,quote,settings=DEFAULTS,event,news={known:fa
  const aligned=direction==='buy'?tfBuy:direction==='sell'?tfSell:0;
  const location=direction==='buy'?q.mid>=e.e20&&q.mid-e.e20<=a*1.2:direction==='sell'?q.mid<=e.e20&&e.e20-q.mid<=a*1.2:false;
  const trigger=direction==='buy'?last.close>last.open&&st.k>st.d&&(last.low<=e.e20+a*.55||fib.confirmed&&fib.direction==='buy'):direction==='sell'?last.close<last.open&&st.k<st.d&&(last.high>=e.e20-a*.55||fib.confirmed&&fib.direction==='sell'):false;
- const plan=direction==='neutral'?null:tradePlan(direction,q,a,struct,settings);
+ const hourAtr=atr(bars['1h']);
+ const plan=direction==='neutral'?null:tradePlan(direction,q,a,struct,settings,{hourAtr,hourStructure:structure(bars['1h'],q.mid,hourAtr),aligned:side!=='neutral'});
  const checks=[
- {id:'data',label:'価格・確定足が有効',pass:true,detail:'欠損と古い価格は拒否'},
- {id:'trend',label:'3つの時間足が一致',pass:side!=='neutral',detail:'5分・15分・1時間の方向が全て一致'},
- {id:'ema',label:'EMAと同じ方向',pass:direction!=='neutral'&&e.direction===direction,detail:'15分足の上昇／下降配列'},
- {id:'score',label:'反対側のスコアが0',pass:direction!=='neutral'&&score[opposite]===0&&score[direction]>=5,detail:'同方向5点以上・反対0点'},
+ {id:'data',label:'価格・確定足が有効',pass:!!priceLive,detail:priceLive?'有効なライブ価格・確定足':dataDetail||'ライブ価格の鮮度不足・復旧待ち'},
+ {id:'trend',label:'3つの時間足が一致',pass:side!=='neutral',detail:side!=='neutral'?'5分・15分・1時間が'+(side==='buy'?'上向き':'下向き'):'5分 '+directionJa(dirs[0])+' / 15分 '+directionJa(dirs[1])+' / 1時間 '+directionJa(dirs[2])+'（不一致）'},
+ {id:'ema',label:'EMAと同じ方向',pass:direction!=='neutral'&&e.direction===direction,detail:'15分足 '+directionJa(e.direction)+' / 参考方向 '+directionJa(direction)},
+ {id:'score',label:'反対側のスコアが0',pass:direction!=='neutral'&&score[opposite]===0&&score[direction]>=5,detail:'買い '+score.buy+' / 売り '+score.sell+'（同方向5点以上・反対0点が必要）'},
  {id:'reversal',label:'反転・急変動なし',pass:reversal==='変化なし'&&regime==='トレンド'&&!struct.breakout.includes('確定待ち'),detail:reversal+'／'+regime},
  {id:'event',label:'経済指標を回避',pass:event?.level==='none',detail:event?.label??'未確認'},
- {id:'news',label:'重大な逆方向ニュースなし',pass:news.known&&!(direction==='buy'&&news.score<=-1.5||direction==='sell'&&news.score>=1.5),detail:news.known?'見出し参考評価 '+round(news.score,2):'ニュース取得未確認'},
+ {id:'news',label:'重大な逆方向ニュースなし',pass:newsAllowsDirection(news,direction),detail:news.known?'見出し参考評価 '+round(news.score,2):'ニュース取得未確認'},
  {id:'spread',label:'スプレッド上限内',pass:finite(q.spread)&&q.spread>=0&&q.spread<=settings.maxSpread,detail:round(q.spread)+'円 / 上限 '+settings.maxSpread+'円'},
  {id:'location',label:'追い買い・追い売り回避',pass:location,detail:'EMA20からATRの1.2倍以内'},
  {id:'trigger',label:'押し目・戻りの反応',pass:trigger,detail:'確定足の反発・反落とストキャス方向'},
- {id:'reward',label:'目標値幅とRRを確保',pass:!!plan?.checks.rr&&!!plan?.checks.target,detail:plan?plan.pips+'pips / RR 1:'+plan.rr:'計算保留'},
+ {id:'reward',label:'目標値幅とRRを確保',pass:!!plan?.checks.rr&&!!plan?.checks.target,detail:plan?plan.pips+'pips / RR 1:'+plan.rr+'（必要 '+settings.minTarget+'pips・1:1.3以上） / 制約：'+plan.bottleneck+' / '+plan.horizon+' ATR上限 '+plan.atrCapPips+'pips':'計算保留'},
  {id:'risk',label:'資金・許容損失内',pass:!!plan?.checks.quantity,detail:plan?plan.quantity.units+'通貨（参考上限）':'計算保留'}
  ];
  // Never show a preparation recommendation through a safety failure. All entry gates must pass.
@@ -164,8 +194,8 @@ export function analyzeMarket({bars,quote,settings=DEFAULTS,event,news={known:fa
  const safetyBlocked=checks.some(x=>safetyIds.includes(x.id)&&!x.pass);
  const ready=checks.every(x=>x.pass);
  const state=ready?direction:safetyBlocked?'blocked':direction!=='neutral'&&aligned===3?'watch':'wait';
- const reasons=checks.filter(x=>!x.pass).map(x=>x.label+'：'+x.detail);
- return {version:VERSION,state,signal:ready?(direction==='buy'?'買い候補':'売り候補'):state==='blocked'?'新規見送り':state==='watch'?'タイミング待ち':'様子見',direction:ready||state==='watch'?direction:'neutral',bias:direction,ready,score,count,rows,checks,reasons,trend:ts,aligned,regime,volatility:round(regRatio,2),reversal,atr:a,ema20:e.e20,ema50:e.e50,stoch:st,rsi:{r7,r14,r42},fib,zone:side==='neutral'?null:{direction:side,low:round(e.e20-a*.25),high:round(e.e20+a*.25)},structure:struct,volume:vol,plan:ready?plan:null,previewPlan:plan,quote,event,news,forecast:ready?direction:'neutral',barKey:String(b.at(-1).time),chart:b.slice(-36).map(x=>({t:x.time,o:x.open,h:x.high,l:x.low,c:x.close})),updatedAt:now,method:'厳格条件全一致方式'};
+ const reasons=checks.filter(x=>!x.pass).map(x=>'未成立：'+x.label+' — '+x.detail);
+ return {version:VERSION,state,signal:ready?(direction==='buy'?'買い候補':'売り候補'):state==='blocked'?'新規見送り':state==='watch'?(direction==='buy'?'買い準備・条件待ち':'売り準備・条件待ち'):'様子見',direction:ready||state==='watch'?direction:'neutral',bias:direction,ready,score,count,rows,checks,reasons,trend:ts,aligned,regime,volatility:round(regRatio,2),reversal,atr:a,ema20:e.e20,ema50:e.e50,stoch:st,rsi:{r7,r14,r42},fib,zone:side==='neutral'?null:{direction:side,low:round(e.e20-a*.25),high:round(e.e20+a*.25)},structure:struct,volume:vol,plan:ready?plan:null,previewPlan:plan,quote,event,news,forecast:ready?direction:'neutral',barKey:String(b.at(-1).time),chart:b.slice(-36).map(x=>({t:x.time,o:x.open,h:x.high,l:x.low,c:x.close})),updatedAt:now,method:'厳格条件全一致方式'};
 }
 export function evaluateTrade(row,q,now=Date.now()){
  if(row.result!=='監視中'||!q||!price(q.bid)||!price(q.ask)||!price(row.stopLoss)||!price(row.takeProfit1)||!price(row.entry)||!['buy','sell'].includes(row.side))return null;

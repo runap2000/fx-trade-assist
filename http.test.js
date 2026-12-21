@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+test('private dashboard HTTP integration, settings, position and notification failure',async t=>{
+ const dir=await mkdtemp(path.join(tmpdir(),'fx-v6-test-'));
+ const check=net.createServer();await new Promise(r=>check.listen(0,'127.0.0.1',r));const port=check.address().port;await new Promise(r=>check.close(r));
+ const child=spawn(process.execPath,['server.js'],{cwd:new URL('.',import.meta.url),env:{...process.env,PORT:String(port),DATA_DIR:dir,APP_PASSWORD:'test-only-password-123',FX_OFFLINE_TEST:'1',VAPID_PUBLIC_KEY:'',VAPID_PRIVATE_KEY:''},stdio:'pipe'});let log='';child.stdout.on('data',b=>log+=b);child.stderr.on('data',b=>log+=b);
+ t.after(async()=>{child.kill();await new Promise(r=>{if(child.exitCode!==null||child.signalCode!==null)r();else child.once('close',r)});await rm(dir,{recursive:true,force:true})});
+ const base='http://127.0.0.1:'+port;
+ let alive=false;for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok){alive=true;break}}catch{}await sleep(50)}
+ assert.ok(alive,log);
+ assert.equal((await fetch(base+'/api/state')).status,401);
+ assert.equal((await fetch(base+'/server.js')).status,401);
+ const login=await fetch(base+'/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'password=test-only-password-123',redirect:'manual'});
+ assert.equal(login.status,303);const cookie=login.headers.get('set-cookie').split(';')[0];
+ const get=route=>fetch(base+route,{headers:{cookie}});
+ const post=(route,b)=>fetch(base+route,{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(b)});
+ const ui=await get('/');assert.equal(ui.status,200);assert.match(await ui.text(),/市場の方向・反転監視/);assert.equal((await get('/server.js')).status,404);
+ let s=await(await get('/api/state')).json();assert.equal(s.version,'6.0.1');assert.equal(s.analysis.ready,false);
+ const settings={...s.settings,limit:7000};assert.equal((await post('/api/settings',settings)).status,200);assert.equal(JSON.parse(await readFile(path.join(dir,'settings-v6.json'),'utf8')).limit,7000);
+ const pos=await post('/api/position',{side:'buy',entry:160,quantity:.5,stopLoss:159.8,takeProfit1:160.3,takeProfit2:160.5});assert.equal(pos.status,200);
+ assert.equal((await(await get('/api/state')).json()).position.entry,160);
+ assert.equal((await post('/api/position',{side:'buy',entry:160,quantity:.5,stopLoss:160.2})).status,400);
+ assert.equal((await post('/api/push-test',{endpoint:'https://fcm.googleapis.com/test'})).status,503);
+ assert.equal((await post('/api/position',{side:'none'})).status,200);
+ assert.equal((await(await get('/api/state')).json()).position,null);
+ assert.equal((await post('/api/journal/clear',{confirm:'no'})).status,400);
+ assert.equal((await post('/api/journal/clear',{confirm:'CLEAR'})).status,200);
+ assert.equal((await fetch(base+'/api/settings',{method:'POST',headers:{cookie,origin:'https://evil.example','content-type':'application/json'},body:JSON.stringify(settings)})).status,403);
+});

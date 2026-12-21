@@ -1,4 +1,4 @@
-const CACHE='fx-assist-v6-quote-speed-20261221';
+const CACHE='fx-assist-v6.0.1-market-watch';
 self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/style.css','/app.js','/icon.png','/icon-512.png','/icon.png?v=20261221','/icon-512.png?v=20261221','/icon-maskable.png?v=20261221b','/manifest.webmanifest'])))});
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const key of await caches.keys())if(key.startsWith('fx-assist-')&&key!==CACHE)await caches.delete(key);await self.clients.claim()})()));
 // Never cache authenticated documents, quotes, API responses, or orders.
