@@ -15,13 +15,14 @@ test('private dashboard HTTP integration, settings, position and notification fa
  let alive=false;for(let i=0;i<80;i++){try{if((await fetch(base+'/health')).ok){alive=true;break}}catch{}await sleep(50)}
  assert.ok(alive,log);
  assert.equal((await fetch(base+'/api/state')).status,401);
+ assert.equal((await fetch(base+'/api/lead-study')).status,401);
  assert.equal((await fetch(base+'/server.js')).status,401);
  const login=await fetch(base+'/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'password=test-only-password-123',redirect:'manual'});
  assert.equal(login.status,303);const cookie=login.headers.get('set-cookie').split(';')[0];
  const get=route=>fetch(base+route,{headers:{cookie}});
  const post=(route,b)=>fetch(base+route,{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(b)});
  const ui=await get('/');assert.equal(ui.status,200);assert.match(await ui.text(),/市場の方向・反転監視/);assert.equal((await get('/server.js')).status,404);
- let s=await(await get('/api/state')).json();assert.equal(s.version,'6.0.1');assert.equal(s.analysis.ready,false);
+ let s=await(await get('/api/state')).json();assert.equal(s.version,'6.0.1');assert.equal(s.analysis.ready,false);assert.equal(s.leadStudy.samples,0);const lead=await(await get('/api/lead-study')).json();assert.equal(lead.symbols.length,10);assert.equal(lead.samples,0);assert.equal(lead.results['1m']['USD-exJPY'].predicted,0);
  const settings={...s.settings,limit:7000};assert.equal((await post('/api/settings',settings)).status,200);assert.equal(JSON.parse(await readFile(path.join(dir,'settings-v6.json'),'utf8')).limit,7000);
  const pos=await post('/api/position',{side:'buy',entry:160,quantity:.5,stopLoss:159.8,takeProfit1:160.3,takeProfit2:160.5});assert.equal(pos.status,200);
  assert.equal((await(await get('/api/state')).json()).position.entry,160);
