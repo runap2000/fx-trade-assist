@@ -90,3 +90,16 @@ test('new zone metadata replays without losing or reclassifying old observations
  assert.equal(r.rows,3);assert.deepEqual(r.zoneStudy,s.zoneStudy);assert.equal(r.zoneStudy.inside,1);assert.equal(r.zoneStudy.unavailable,1);
  assert.deepEqual(r.report().results,s.report().results);assert.deepEqual(r.zoneResults,s.zoneResults);
 });
+test('missing zone at candle close no longer vetoes every 5m and 15m comparison',()=>{
+ const s=new LeadStudy('/unused');
+ for(let i=0;i<=62;i++){
+  const t=T+i*INTERVAL,r=observation(market(t,160+i*.011),t);
+  r.zoneSchema=2;r.z=i%10===0?null:[[159,161],[159,161]];s.ingest(r);
+ }
+ assert.equal(s.zoneResults['5m'].inside.n,6);assert.equal(s.zoneResults['15m'].inside.n,2);
+});
+test('a predictor almost ten seconds newer than the USD/JPY observation is excluded',()=>{
+ const s=new LeadStudy('/unused');
+ for(let i=0;i<3;i++){const t=T+i*INTERVAL,d=market(t,160+i*.02,1+i*.0002);d.USDJPY.timestamp=new Date(t-9900).toISOString();s.ingest(observation(d,t))}
+ assert.equal(s.results['30s'].DXY.eligible,0);
+});

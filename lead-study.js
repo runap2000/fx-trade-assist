@@ -31,7 +31,9 @@ function consecutive(a,b,i){
  return !!(x&&y&&b.slot===a.slot+1&&b.t-a.t>=20000&&b.t-a.t<=40000&&y[2]===x[2]&&y[1]>x[1]);
 }
 function models(a,b){
- const move=i=>consecutive(a,b,i)?Math.log(b.q[i][0]/a.q[i][0])*10000:null;
+ // Do not use data from after the USD/JPY quote as input for its subsequent move.
+ const synchronous=r=>i=>r.q[i]&&r.q[0]&&r.q[i][1]<=r.q[0][1]&&r.q[0][1]-r.q[i][1]<=2000;
+ const move=i=>consecutive(a,b,i)&&synchronous(a)(i)&&synchronous(b)(i)?Math.log(b.q[i][0]/a.q[i][0])*10000:null;
  const fx=FX_SIGNS.map((s,i)=>{const x=move(i+1);return x===null?null:x*s});
  const dxy=move(7),us=move(8),gold=move(9);
  return Object.fromEntries(MODELS.map((s,i)=>[s,[fx.every(x=>x!==null)?fx.reduce((a,b)=>a+b,0)/6:null,...fx,dxy,us,us===null?null:-us,gold,gold===null?null:-gold][i]]));
@@ -55,7 +57,7 @@ const zoneOutcome=()=>({n:0,up:0,down:0,flat:0,reversal:0,reversalN:0});
 export class LeadStudy{
  constructor(dir){
   this.file=path.join(dir,'lead-study-v1.jsonl');this.rows=0;this.complete=0;this.valid=SYMBOLS.map(()=>0);this.first=null;this.last=null;this.lastSlot=-1;this.window=new Map();this.daily={};this.state='waiting';this.lastError=null;this.failures=0;this.busy=false;this.retry=0;this.bytes=0;
-  this.zoneStudy=zoneCounts();this.zoneDaily={};this.zoneResults=Object.fromEntries(Object.keys(HORIZONS).map(h=>[h,Object.fromEntries(['inside','overlapOutside','disjoint'].map(k=>[k,zoneOutcome()]))]));
+  this.sharedEMA=0;this.sourceKnown=0;this.errors=0;this.zoneStudy=zoneCounts();this.zoneDaily={};this.zoneResults=Object.fromEntries(Object.keys(HORIZONS).map(h=>[h,Object.fromEntries(['inside','overlapOutside','disjoint'].map(k=>[k,zoneOutcome()]))]));
   this.results=Object.fromEntries(Object.keys(HORIZONS).map(h=>[h,Object.fromEntries(MODELS.map(m=>[m,counts()]))]));
  }
  static async open(dir){
@@ -80,18 +82,29 @@ export class LeadStudy{
   if(r.q.every(Boolean)){this.complete++;d.complete++}
   const zoneClass=classifyZone(r);
   if(zoneClass!=='legacy'){const z=this.zoneDaily[day(r.t)]??=zoneCounts();for(const c of [this.zoneStudy,z]){c.samples++;c[zoneClass]++}}
+  if(Array.isArray(r.zoneSource)&&r.zoneSource.length===2&&r.zoneSource.every(x=>typeof x==='string')&&['inside','overlapOutside','disjoint'].includes(zoneClass)){
+   this.sourceKnown++;
+   if(r.zoneSource[0]===r.zoneSource[1]&&r.zoneSource[0].includes('EMA'))this.sharedEMA++;
+  }
   this.window.set(r.slot,r);for(const k of this.window.keys())if(k<r.slot-31)this.window.delete(k);
   if(!r.q[0])return;
   for(const [label,h] of Object.entries(HORIZONS)){
-   const baseSlot=r.slot-h;if(baseSlot%h!==0)continue;
+   const baseSlot=r.slot-h;
    const base=this.window.get(baseSlot),prev=this.window.get(baseSlot-1);
    if(!consecutive(prev,base,0))continue;
+   // The first 30s of a new 5m bar can be waiting for the OHLC update.
+   // The phase is fixed in advance, independent of price or outcome.
+   const modelDue=baseSlot%h===0;
+   const phase=base.zoneSchema===2&&h>=10?1:0;
+   const zoneDue=baseSlot%h===phase&&base.zoneSchema===r.zoneSchema;
+   if(!modelDue&&!zoneDue)continue;
    let intact=true;
    for(let k=baseSlot+1;k<=r.slot;k++)if(!consecutive(this.window.get(k-1),this.window.get(k),0)){intact=false;break}
    if(!intact)continue;
    const prior=sign(base.q[0][0]-prev.q[0][0],.01),actual=sign(r.q[0][0]-base.q[0][0],.01);
-   const z=this.zoneResults[label][classifyZone(base)];
+   const z=zoneDue&&this.zoneResults[label][classifyZone(base)];
    if(z){z.n++;z[actual>0?'up':actual<0?'down':'flat']++;if(prior){z.reversalN++;if(actual===-prior)z.reversal++}}
+   if(!modelDue)continue;
    for(const [model,x] of Object.entries(models(prev,base))){
     if(x===null)continue;
     const c=this.results[label][model],pred=sign(x,.5);c.eligible++;
@@ -106,7 +119,7 @@ export class LeadStudy{
  }
  stopped(now){
   if(this.state==='storage-error')return true;
-  if(this.rows>=MAX_ROWS||this.bytes>=40*1024*1024||this.first!==null&&now-this.first>=MAX_AGE){this.state='complete';return true}
+  if(this.bytesLimit||this.rows>=MAX_ROWS||this.bytes>=40*1024*1024||this.first!==null&&now-this.first>=MAX_AGE){this.state='complete';return true}
   return false;
  }
  async sample(getJSON,isOpen,now=Date.now,zoneAt){
@@ -115,13 +128,14 @@ export class LeadStudy{
   if(now()<this.retry)return false;
   this.busy=true;
   try{
-   let row;
+   let row;const attempt=now();
    try{const raw=await getJSON(URL,4000);row=observation(raw,now());this.lastError=null;this.failures=0}
-   catch(e){this.failures++;this.lastError='検証データ取得失敗';this.state='feed-error';this.retry=now()+Math.min(300000,30000*2**Math.min(this.failures,4));if(this.failures===1)console.warn('Lead study feed:',e.message);return false}
+   catch(e){this.failures++;this.errors++;this.lastError='検証データ取得失敗';this.state='feed-error';this.retry=attempt+Math.min(300000,30000*2**Math.min(this.failures,4));if(this.failures===1)console.warn('Lead study feed:',e.message);return false}
    if(!isOpen()||this.stopped(row.t)||row.slot<=this.lastSlot)return false;
    // A metadata failure must not interrupt the existing market study.
-   if(typeof zoneAt==='function'){try{row.z=zoneAt(row)??null}catch{row.z=null}}
+   if(typeof zoneAt==='function'){row.zoneSchema=2;try{row.z=zoneAt(row)??null}catch{row.z=null}}
    const line='\n'+JSON.stringify(row)+'\n';
+   if(this.bytes+Buffer.byteLength(line)>40*1024*1024){this.state='complete';this.bytesLimit=true;return false}
    try{await fs.appendFile(this.file,line,{encoding:'utf8',mode:0o600});this.bytes+=Buffer.byteLength(line)}
    catch(e){this.state='storage-error';this.lastError='検証データ保存失敗';console.error('Lead study storage:',e.message);return false}
    this.ingest(row);this.state=row.q[0]?'collecting':'waiting-quotes';
@@ -132,7 +146,7 @@ export class LeadStudy{
   }finally{this.busy=false}
  }
  summary(){
-  return {state:this.state,samples:this.rows,complete:this.complete,usd:this.valid[0],valid:this.valid.filter(x=>x>0).length,first:this.first,last:this.last,days:Object.keys(this.daily).length,bytes:this.bytes,lastError:this.lastError,zoneStudy:{...this.zoneStudy},zoneResults:this.zoneResults,basket:Object.fromEntries(Object.keys(HORIZONS).map(h=>{const {directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}=this.results[h]['USD-exJPY'];return [h,{directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}]}))};
+  return {state:this.state,samples:this.rows,complete:this.complete,usd:this.valid[0],valid:this.valid.filter(x=>x>0).length,first:this.first,last:this.last,days:Object.keys(this.daily).length,sourceKnown:this.sourceKnown,sharedEMA:this.sharedEMA,errors:this.errors,bytes:this.bytes,lastError:this.lastError,zoneStudy:{...this.zoneStudy},zoneResults:this.zoneResults,basket:Object.fromEntries(Object.keys(HORIZONS).map(h=>{const {directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}=this.results[h]['USD-exJPY'];return [h,{directionN,directionHit,reversalPredicted,reversalHit,reversalFalse}]}))};
  }
  report(){return {...this.summary(),symbols:SYMBOLS,validCounts:Object.fromEntries(SYMBOLS.map((s,i)=>[s,this.valid[i]])),daily:this.daily,zoneDaily:this.zoneDaily,models:MODELS,results:this.results,intervalMs:INTERVAL,maxRows:MAX_ROWS,maxDays:14}}
 }

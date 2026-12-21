@@ -50,3 +50,9 @@ test('price band overlap uses closed intersection including touching boundary',(
  assert.equal(zoneOverlap({buy:null,sell:z(161,162)}),null);
  assert.equal(zoneOverlap({buy:z(162,161),sell:z(161,162)}),null);
 });
+test('a pivot appears on the second confirming bar, and shared EMA is explicit',()=>{
+ const bars={'15m':Array.from({length:80},()=>({low:159.95,high:160.05,open:160,close:160}))};
+ bars['15m'].at(-3).low=159.93;
+ const t=trends(bars);assert.equal(marketWatch(bars,t,{},q(159.94)).zones.buy.source,'直近の確定支持');
+ assert.equal(marketWatch(bars,t,{},q(160)).shared,true);
+});

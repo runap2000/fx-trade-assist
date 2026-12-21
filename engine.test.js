@@ -80,3 +80,28 @@ test('overlapping announcements prefer strongest warning and nearest event',()=>
  assert.equal(eventState([a,b],now,now).event.name,'next');
  assert.equal(eventState([a,b],now,now).level,'high');
 });
+test('exact boundaries remain valid but one tick beyond fails',()=>{
+ const v=(ask)=>validQuote({bid:160,ask,timestamp:now},now);
+ const check=ask=>analyzeMarket({...fixtures(1),quote:v(ask)}).checks.find(c=>c.id==='spread').pass;
+ assert.ok(check(160.03));assert.ok(!check(160.031));
+ assert.equal(sizing(160,159.91,{...DEFAULTS,limit:300}).units,3000);
+ assert.equal(sizing(160,159.909,{...DEFAULTS,limit:300}).units,2000);
+ const r=x=>tradePlan('buy',v(160.029),.127,{resistances:[x]},DEFAULTS);
+ assert.ok(r(160.338).valid);assert.ok(!r(160.337).valid);
+});
+test('a second target extension is capped by confirmed hourly levels',()=>{
+ const opt={hourAtr:.2,hourStructure:{resistances:[160.37],supports:[159.63]},aligned:true};
+ assert.equal(tradePlan('buy',{bid:160,ask:160.007},.13,{},DEFAULTS,opt).tp2,160.37);
+ assert.equal(tradePlan('sell',{bid:159.993,ask:160},.13,{},DEFAULTS,opt).tp2,159.63);
+});
+test('recent open-session gaps never feed EMA; contiguous history can recover',()=>{
+ const int=TF['5m'],b=Array.from({length:80},(_,i)=>({openTime:now-(80-i)*int,open:160,close:160,low:159.95,high:160.05}));
+ assert.throws(()=>cleanBars(b.filter((_,i)=>i!==75),int,now),/欠落/);
+ assert.equal(cleanBars(b.filter((_,i)=>i!==9),int,now).length,70);
+});
+test('a completed bar invalidating a swing prevents a subsequent false pullback',()=>{
+ const b=Array.from({length:15},(_,i)=>({time:i,high:160.1,low:159.9,open:160,close:160}));
+ b[3].low=159;b[10].high=161;b[13].low=158.9;b[14].close=160.01;
+ const a=fibonacci(b,160,.2);assert.equal(a.status,'invalid');assert.equal(a.confirmed,false);assert.deepEqual(a.levels,[]);
+ assert.equal(classifyNews('Fed rules out rate cut'),0);
+});

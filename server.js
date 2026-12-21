@@ -8,7 +8,7 @@ import {HubConnectionBuilder,HttpTransportType,LogLevel} from '@microsoft/signal
 import webpush from 'web-push';
 import {VERSION,TF,DEFAULTS,finite,price,timestamp,round,validQuote,cleanBars,normalizeSettings,eventTime,eventState,classifyNews,analyzeMarket,evaluateTrade,stats,atr,barsCurrent,weekendClosed,newsAllowsDirection} from './engine.js';
 import {displayQuote,liveReady,shouldFetchReference,shouldRecoverFeed,createTrailingPublisher} from './quote-flow.js';
-import {jstDay,sampleDecision} from './diagnostics.js';
+import {jstDay,sampleDecision,recordCandidate} from './diagnostics.js';
 import {marketWatch,reversalWatch,reversalNotifier} from './market-watch.js';
 import {LeadStudy,INTERVAL as LEAD_INTERVAL} from './lead-study.js';
 const notifyReversal=reversalNotifier();
@@ -26,7 +26,18 @@ async function write(file,value){
  pendingWrites.set(file,task);try{await task}finally{if(pendingWrites.get(file)===task)pendingWrites.delete(file)}
 }
 const arr=x=>Array.isArray(x)?x:[];
-let settings;try{settings=normalizeSettings(await read('settings-v6.json',DEFAULTS))}catch{settings={...DEFAULTS}}
+let settings,settingsFault='';
+try{
+ const saved=JSON.parse(await fs.readFile(path.join(DIR,'settings-v6.json'),'utf8'));
+ if(!saved||!Object.keys(DEFAULTS).every(k=>Object.hasOwn(saved,k)))throw Error('Incomplete settings');
+ settings=normalizeSettings(saved);
+}catch(e){
+ settings={...DEFAULTS};
+ if(e.code!=='ENOENT'){
+  settingsFault='資金設定を読み込めません。初期値を表示中です。設定を確認して保存するまで判定を停止します。';
+  console.error('Read failed: settings-v6.json');
+ }
+}
 let journal=arr(await read('signal-journal.json',[])).slice(0,500),position=await read('position.json',{side:'none'}),forecasts=arr(await read('forecast-history.json',[])).slice(0,1000),subscriptions=arr(await read('subscriptions.json',[]));
 if(!position||!['buy','sell','none'].includes(position.side))position={side:'none'};
 // Previous rules are not directly comparable; preserve historical results and exclude any unobserved open simulation.
@@ -37,36 +48,65 @@ let forecastMigration=false;for(const f of forecasts)if(f.version!==VERSION)for(
 if(forecastMigration)await write('forecast-history.json',forecasts);
 let diagnosticDays=await read('decision-diagnostics-v601.json',{});if(!diagnosticDays||typeof diagnosticDays!=='object'||Array.isArray(diagnosticDays))diagnosticDays={};
 let lastDiagnosticSave=0;
-function recordDiagnostic(a){if(market==='open'&&sampleDecision(diagnosticDays,a,Date.now())){const d=diagnosticDays[jstDay(Date.now())];if(Date.now()-lastDiagnosticSave>=60000){lastDiagnosticSave=Date.now();void write('decision-diagnostics-v601.json',diagnosticDays).catch(e=>{lastDiagnosticSave=0;console.error('Diagnostic save:',e.message)})}if(d.samples%10===1)console.info('Decision diagnostics:',JSON.stringify(d))}}
+function saveDiagnostics(){
+ lastDiagnosticSave=Date.now();
+ void write('decision-diagnostics-v601.json',diagnosticDays).catch(e=>{lastDiagnosticSave=0;console.error('Diagnostic save:',e.message)});
+}
+function recordDiagnostic(a){
+ const t=Date.now();
+ if(market!=='open'||!sampleDecision(diagnosticDays,a,t))return;
+ const d=diagnosticDays[jstDay(t)];
+ if(t-lastDiagnosticSave>=60000)saveDiagnostics();
+ if(d.samples%10===1)console.info('Decision diagnostics:',JSON.stringify(d));
+}
 let state={version:VERSION,state:'wait',signal:'データ確認中',ready:false,reasons:['価格・ローソク足・経済指標を確認中'],updatedAt:Date.now()},quote=null,feed='starting',market='unknown',feedReceived=0,lastStreamAt=0,journalRevision=0,lastEvaluated=0,lastAnalysisAt=0,lastAnalysisError='',lastSignalKey='',lastPrep='',oldTrend='',analysisBusy=false,rerun=false,calendarBusy=false,newsBusy=false,feedBusy=false,feedConn=null,restQuoteAt=0,settingsRevision=0,lastAnalysisKey='',lastRecordKey='',lastPositionAlert='',lastFibAlert='',lastValidTick=0,calendar={events:[],updatedAt:null,error:'未取得'},news={items:[],updatedAt:null,error:'未取得',score:0},barCache=null,barFetched=0,alertKeys=new Set(),metrics={analysis:0,errors:0,requests:0,restarts:0},pushErrors=[],started=Date.now(),lastFeedAttempt=0;
 let referenceQuote=null,referenceInFlight=null,lastReferenceAttempt=0,referenceRetryAt=0;
+const cachedCalendar=await read('calendar-recent.json',null);
+if(Array.isArray(cachedCalendar?.events)&&Number.isFinite(cachedCalendar.updatedAt)&&Date.now()>=cachedCalendar.updatedAt&&Date.now()-cachedCalendar.updatedAt<=20*60000){
+ calendar.events=cachedCalendar.events.filter(e=>Number.isFinite(eventTime(e))&&eventTime(e)>=Date.now()-15*60000);
+}
 const clients=new Set(),horizons=[['15m',900000],['1h',3600000],['4h',14400000]];
 const getJSON=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(timeout)});if(!r.ok)throw Error('配信サービス HTTP '+r.status);return r.json()};
 const leadStudy=await LeadStudy.open(DIR);
 // Capture the current advisory ranges alongside the batch quote. No new fetches.
 function leadZones(row){
- const t=row.t,z=state.marketWatch?.zones;
- if(!row.q[0]||!z||refreshBlocked||!liveQuoteReady(t)||!barsCurrent(barCache,t,0)||t-state.updatedAt<0||t-state.updatedAt>35000||quote?.spread>settings.maxSpread)return null;
+ const t=row.t;
+ if(!row.q[0]||!state.trend||!analysisCurrent(t)||quote.spread>settings.maxSpread)return null;
+ const [mid,ts,,bid,ask]=row.q[0];
+ if(!barsCurrent(barCache,ts,0))return null;
+ if(state.barKey!==String(barCache['15m'].at(-1).time))return null;
+ const z=marketWatch(barCache,state.trend,state.structure,{mid,spread:round(ask-bid,10)},{maxSpread:settings.maxSpread}).zones;
+ if(!z)return null;
+ row.zoneSource=[z.buy?.source??null,z.sell?.source??null];
  return [z.buy?[z.buy.low,z.buy.high]:null,z.sell?[z.sell.low,z.sell.high]:null];
 }
 const sampleLead=()=>leadStudy.sample(getJSON,()=>market==='open'&&!weekend(),Date.now,leadZones).catch(e=>console.error('Lead study unexpected:',e.message));
-const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.0.1'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
+const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.0.2'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
 const nyParts=(now=Date.now())=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
 const weekend=weekendClosed;
 function sessions(now=Date.now()){return [['東京','Asia/Tokyo',9,18],['シドニー','Australia/Sydney',8,17],['ロンドン','Europe/London',8,17],['ニューヨーク','America/New_York',8,17]].map(([name,tz,open,close])=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));return {name,open:!weekend(now)&&!['Sat','Sun'].includes(p.weekday)&&Number(p.hour)>=open&&Number(p.hour)<close,local:p.hour+':'+p.minute}})}
 function newsState(){return {known:!news.error&&Number.isFinite(news.updatedAt)&&Date.now()-news.updatedAt<20*60000,score:news.score,error:news.error,partial:!!news.partial,updatedAt:news.updatedAt}}
 function currentEvent(){return eventState(calendar.events,calendar.updatedAt,Date.now(),calendar.error)}
+let positionQueue=Promise.resolve();
+function commitPosition(next,expected){
+ const result=positionQueue.then(async()=>{
+  if(expected&&position!==expected)return position;
+  await write('position.json',next);position=next;return position;
+ });
+ positionQueue=result.catch(()=>{});return result;
+}
 function positionView(){
  if(position.side==='none')return null;
  const p={...position};if(!quote||!liveQuoteReady())return {...p,action:'価格未確認・取引アプリで確認',current:null};
  const current=p.side==='buy'?quote.bid:quote.ask,sg=p.side==='buy'?1:-1,move=(current-p.entry)*sg;
  let action='保有状況を監視';
+ const recent=analysisCurrent()&&quote.spread<=settings.maxSpread;
  if(p.stopLoss!=null&&(current-p.stopLoss)*sg<=0)action='登録SL到達・取引アプリで確認';
  else if(p.takeProfit2!=null&&(current-p.takeProfit2)*sg>=0)action='登録TP2到達・取引アプリで確認';
  else if(p.takeProfit1!=null&&(current-p.takeProfit1)*sg>=0)action='登録TP1到達・取引アプリで確認';
- else if(state.ready&&state.direction!==p.side||state.reversal?.includes(p.side==='buy'?'売り方向':'買い方向')||state.earlyReversal?.level>0&&state.earlyReversal.direction!==p.side&&Date.now()-state.updatedAt<=15000)action='逆行／反転警戒';
+ else if(recent&&((snapshotReady()&&state.direction!==p.side)||state.reversal?.includes(p.side==='buy'?'売り方向':'買い方向')||(state.earlyReversal?.level>0&&state.earlyReversal.direction!==p.side)))action='逆行／反転警戒';
  // Never move a registered stop in the loss-increasing direction.
- const protect=price(p.stopLoss)&&finite(state.atr)&&move>0?round(p.side==='buy'?Math.max(p.stopLoss,p.entry,current-state.atr*.65):Math.min(p.stopLoss,p.entry,current+state.atr*.65)):null;
+ const protect=recent&&price(p.stopLoss)&&finite(state.atr)&&move>0?round(p.side==='buy'?Math.max(p.stopLoss,p.entry,current-state.atr*.65):Math.min(p.stopLoss,p.entry,current+state.atr*.65)):null;
  return {...p,current,pips:round(move/.01,1),estimatedPnl:finite(p.quantity)?Math.round(move*p.quantity*10000):null,protect,action};
 }
 function forecastStats(){return Object.fromEntries(horizons.map(([key])=>{const rows=forecasts.filter(x=>x.version===VERSION),done=rows.filter(x=>x.outcomes?.[key]?.status==='done'),correct=done.filter(x=>x.outcomes[key].correct).length;return [key,{count:done.length,correct,pending:rows.filter(x=>x.outcomes?.[key]?.status==='pending').length,missed:rows.filter(x=>x.outcomes?.[key]?.status==='missed').length,accuracy:done.length?round(correct/done.length*100,1):null}]}))}
@@ -74,28 +114,50 @@ function snapshot(){
  const now=Date.now(),fresh=quote&&now-quote.time<=45000&&market==='open'&&now-lastStreamAt<=45000,ev=currentEvent(),ns=newsState();
  let a=state;
  if(!fresh||now-state.updatedAt>90000)a={...state,ready:false,state:market==='closed'?'closed':'blocked',signal:market==='closed'?'市場休場':'新規見送り',direction:'neutral',aligned:0,plan:null,previewPlan:null,rows:[],checks:[],score:null,count:null,trend:null,fib:null,zone:null,structure:null,earlyReversal:null,marketWatch:null,chart:[],reasons:[market==='closed'?'外国為替市場は休場中':!fresh?'有効なリアルタイム価格を確認できません':'分析更新が停止しています']};
- else if(a.ready&&!snapshotReady(now)){
+ else if((a.ready||a.state==='watch')&&!currentCandidate(now)){
   const reason=!liveQuoteReady(now)?'ライブ価格の復旧待ち':ev.level!=='none'?ev.label:!newsAllowsDirection(ns,a.direction)?'逆方向ニュースまたは取得未確認':quote.spread>settings.maxSpread?'スプレッド上限超過':'価格・確定足の変化により再分析待ち';
   const id=ev.level!=='none'?'event':!newsAllowsDirection(ns,a.direction)?'news':quote.spread>settings.maxSpread?'spread':'data';
-  a={...a,ready:false,state:'blocked',signal:'新規見送り',plan:null,previewPlan:null,checks:(a.checks||[]).map(c=>c.id===id?{...c,pass:false,detail:reason}:c),reasons:[reason]};
+  a={...a,ready:false,state:'blocked',direction:'neutral',forecast:'neutral',signal:'新規見送り',plan:null,previewPlan:null,zone:null,checks:(a.checks||[]).map(c=>{
+   if(c.id==='spread'&&quote.spread>settings.maxSpread)return {...c,pass:false,detail:'スプレッド上限超過'};
+   if(c.id==='news'&&!newsAllowsDirection(ns,state.direction))return {...c,pass:false,detail:'ニュースを再確認中'};
+   return c.id===id?{...c,pass:false,detail:reason}:c;
+  }),reasons:[reason]};
  }
- if(!liveQuoteReady(now)||!barsCurrent(barCache,now,0)||now-a.updatedAt>35000||quote?.spread>settings.maxSpread)a={...a,earlyReversal:null,marketWatch:a.marketWatch?{...a.marketWatch,zones:null,overlap:null,reason:'最新価格・確定足またはスプレッド確認中'}:null};
- const freshAnalysis=fresh&&now-state.updatedAt<=90000;
- return {version:VERSION,analysis:a,quote:displayQuote(quote,referenceQuote,market,now),lastQuoteAt:displayQuote(quote,referenceQuote,market,now)?.time??null,feed,market,event:ev,news:{...news,...ns,items:news.items.slice(0,8)},position:positionView(),settings,leadStudy:leadStudy.summary(),diagnostics:diagnosticDays[jstDay(now)]??null,diagnosticHistory:Object.values(diagnosticDays).sort((a,b)=>b.date.localeCompare(a.date)),stats:stats(journal.filter(x=>x.version===VERSION)),legacyStats:stats(journal.filter(x=>x.version!==VERSION)),forecastStats:forecastStats(),journalRevision,sessions:sessions(now),monitor:{...metrics,analysisAge:lastAnalysisAt?now-lastAnalysisAt:null,lastError:lastAnalysisError,uptime:Math.floor((now-started)/1000),freshAnalysis,liveTickAge:quote?Math.max(0,now-quote.time):null,lastStreamReceiveAge:lastStreamAt?now-lastStreamAt:null,referenceAge:referenceQuote?Math.max(0,now-referenceQuote.time):null,quoteSource:displayQuote(quote,referenceQuote,market,now)?.source??null,background:true,pushReady,subscriptions:subscriptions.length},serverTime:now};
+ if(!analysisCurrent(now)||quote?.spread>settings.maxSpread)a={...a,zone:null,earlyReversal:null,marketWatch:a.marketWatch?{...a.marketWatch,zones:null,overlap:null,reason:'最新価格・確定足またはスプレッド確認中'}:null};
+ if(settingsFault)a={state:'blocked',signal:'設定確認待ち',ready:false,reasons:[settingsFault],updatedAt:now};
+ const freshAnalysis=!!fresh&&!settingsFault&&!refreshBlocked&&now-state.updatedAt<=90000;
+ return {version:VERSION,analysis:a,quote:displayQuote(quote,referenceQuote,market,now),lastQuoteAt:displayQuote(quote,referenceQuote,market,now)?.time??null,feed,market,event:ev,news:{...news,...ns,items:news.items.slice(0,8)},position:positionView(),settings,leadStudy:leadStudy.summary(),diagnostics:diagnosticDays[jstDay(now)]??null,diagnosticHistory:Object.values(diagnosticDays).sort((a,b)=>b.date.localeCompare(a.date)),stats:stats(journal.filter(x=>x.version===VERSION)),legacyStats:stats(journal.filter(x=>x.version!==VERSION)),forecastStats:forecastStats(),journalRevision,sessions:sessions(now),monitor:{...metrics,settingsFault,studyErrors:leadStudy.errors,pushErrors:pushErrors.length,analysisAge:lastAnalysisAt?now-lastAnalysisAt:null,lastError:settingsFault||lastAnalysisError,uptime:Math.floor((now-started)/1000),freshAnalysis,liveTickAge:quote?Math.max(0,now-quote.time):null,lastStreamReceiveAge:lastStreamAt?now-lastStreamAt:null,referenceAge:referenceQuote?Math.max(0,now-referenceQuote.time):null,quoteSource:displayQuote(quote,referenceQuote,market,now)?.source??null,background:true,pushReady,subscriptions:subscriptions.length},serverTime:now};
 }
 function send(ws,msg){if(ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<500000)ws.send(JSON.stringify(msg))}
 function broadcastState(){const d={type:'snapshot',data:snapshot()};for(const ws of clients)send(ws,d)}
-function broadcastTick(){const now=Date.now(),data={type:'tick',quote:displayQuote(quote,referenceQuote,market,now),market,feed,position:positionView(),serverTime:now,analysisAt:state.updatedAt,valid:snapshotReady(now)};for(const ws of clients)send(ws,data)}
+function broadcastTick(){
+ const now=Date.now();
+ // Recheck a changing candidate locally, without a second request to the provider.
+ if((state.ready||state.state==='watch')&&liveQuoteReady(now)&&!sameQuote()&&!evaluationBusy&&!analysisBusy)void evaluateCached();
+ const data={type:'tick',quote:displayQuote(quote,referenceQuote,market,now),market,feed,position:positionView(),serverTime:now,analysisAt:state.updatedAt,valid:snapshotReady(now),watchSide:state.state==='watch'&&currentCandidate(now)?state.direction:null,contextValid:analysisCurrent(now)&&quote.spread<=settings.maxSpread};
+ for(const ws of clients)send(ws,data);
+}
 const tickPublisher=createTrailingPublisher(broadcastTick);
 function liveQuoteReady(now=Date.now()){return liveReady(quote,referenceQuote,market,feed,lastStreamAt,now)&&now-restQuoteAt<=120000}
-function snapshotReady(now=Date.now()){return !!(state.ready&&liveQuoteReady(now)&&barsCurrent(barCache,now,0)&&now-state.updatedAt<=15000&&currentEvent().level==='none'&&newsAllowsDirection(newsState(),state.direction)&&quote.spread<=settings.maxSpread&&state.quote&&Math.abs((state.direction==='buy'?quote.ask:quote.bid)-state.plan.entry)<=Math.max(.01,state.atr*.15)&&Math.abs(quote.mid-state.quote.mid)<=Math.max(.01,state.atr*.15))}
+function sameQuote(){
+ return !!quote&&state.quote?.bid===quote.bid&&state.quote?.ask===quote.ask;
+}
+function analysisCurrent(now=Date.now()){
+ return !settingsFault&&!refreshBlocked&&liveQuoteReady(now)&&barsCurrent(barCache,now,0)&&now>=state.updatedAt&&now-state.updatedAt<=15000&&state.checks?.some(c=>c.id==='data'&&c.pass)===true;
+}
+function currentCandidate(now=Date.now()){
+ return analysisCurrent(now)&&sameQuote()&&currentEvent().level==='none'&&newsAllowsDirection(newsState(),state.direction)&&quote.spread<=settings.maxSpread;
+}
+function snapshotReady(now=Date.now()){
+ return !!(state.ready&&state.plan&&currentCandidate(now));
+}
 function invalidate(reason,kind='blocked'){notifyReversal(null);lastEvaluationSignature='';state={version:VERSION,state:kind,signal:kind==='closed'?'市場休場':'新規見送り',ready:false,reasons:[reason],updatedAt:Date.now()};lastSignalKey='';broadcastState()}
 const pushEndpointOk=url=>{try{const u=new URL(url);return u.protocol==='https:'&&!u.username&&!u.password&&(!u.port||u.port==='443')&&(/(^|\.)googleapis\.com$|(^|\.)push\.mozilla\.com$|(^|\.)push\.apple\.com$|(^|\.)notify\.windows\.com$/.test(u.hostname))}catch{return false}};
 async function push(kind,title,body,only=null){
  if(!pushReady)return {sent:0,failed:0,reason:'VAPID未設定'};
  let sent=0,failed=0,dead=[];
  for(const item of subscriptions){const sub=item.subscription??item;if(only&&sub.endpoint!==only||!pushEndpointOk(sub.endpoint))continue;const pref=item.preferences??{};if(kind!=='test'&&pref[kind]===false)continue;
- try{await webpush.sendNotification(sub,JSON.stringify({kind,title,body,url:'/'}),{TTL:120,urgency:'normal',timeout:8000});sent++}catch(e){failed++;if([404,410].includes(e.statusCode))dead.push(sub.endpoint);else pushErrors.push(String(e.statusCode||e.message).slice(0,80))}
+ try{await webpush.sendNotification(sub,JSON.stringify({kind,title,body,url:'/'}),{TTL:120,urgency:'normal',timeout:8000});sent++}catch(e){failed++;if([404,410].includes(e.statusCode))dead.push(sub.endpoint);else {pushErrors.push(String(e.statusCode||e.message).slice(0,80));if(pushErrors.length>100)pushErrors.shift()}}
  }
  if(dead.length){subscriptions=subscriptions.filter(x=>!dead.includes((x.subscription??x).endpoint));await write('subscriptions.json',subscriptions)}
  return {sent,failed};
@@ -107,7 +169,7 @@ async function translate(title){if(translationCache.has(title))return translatio
 async function refreshNews(){
  if(newsBusy)return;newsBusy=true;
  try{
- const result=await Promise.allSettled(feeds.map(async([source,url])=>{const xml=await getText(url);if(!/<(?:rss|channel|item)\b/i.test(xml))throw Error('RSS形式不正');return [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].map(m=>{const field=tag=>decode(m[1].match(new RegExp('<'+tag+'\\b[^>]*>([\\s\\S]*?)<\\/'+tag+'>','i'))?.[1]||'');return {source,title:field('title'),url:field('link'),time:Date.parse(field('pubDate'))}}).filter(x=>/usd|jpy|yen|dollar|\bfed\b|federal reserve|boj|bank of japan|treasury|inflation|jobs|payroll|rate decision/i.test(x.title)&&Number.isFinite(x.time)&&x.time<=Date.now()+60000&&x.time>Date.now()-24*3600000)}));
+ const result=await Promise.allSettled(feeds.map(async([source,url])=>{const xml=await getText(url);if(!/<(?:rss|channel|item)\b/i.test(xml)||!/<item\b[^>]*>[\s\S]*?<\/item>/i.test(xml)||!/<\/channel\s*>/i.test(xml))throw Error('RSS形式不正');return [...xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)].map(m=>{const field=tag=>decode(m[1].match(new RegExp('<'+tag+'\\b[^>]*>([\\s\\S]*?)<\\/'+tag+'>','i'))?.[1]||'');return {source,title:field('title'),url:field('link'),time:Date.parse(field('pubDate'))}}).filter(x=>/usd|jpy|yen|dollar|\bfed\b|federal reserve|boj|bank of japan|treasury|inflation|jobs|payroll|rate decision/i.test(x.title)&&Number.isFinite(x.time)&&x.time<=Date.now()+60000&&x.time>Date.now()-24*3600000)}));
  const failed=result.filter(x=>x.status==='rejected').length,items=[...new Map(result.flatMap(x=>x.status==='fulfilled'?x.value:[]).map(x=>[x.title.toLowerCase().replace(/\W/g,''),x])).values()].sort((a,b)=>b.time-a.time).slice(0,20);
  let score=0;for(const x of items){x.direction=classifyNews(x.title);score+=x.direction*(Date.now()-x.time<3*3600000?1:.25)}
  await Promise.all(items.slice(0,8).map(async x=>{x.titleJa=await translate(x.title)}));
@@ -122,6 +184,7 @@ async function refreshCalendar(){
  const old=calendar.events.filter(x=>eventTime(x)>=Date.now()-15*60000&&eventTime(x)<=Date.now()+30*60000);
  const map=new Map([...old,...parsed].map(x=>[String(x.id??x.name??x.title)+'|'+eventTime(x),x]));
  calendar={events:[...map.values()],updatedAt:Date.now(),error:null};
+ await write('calendar-recent.json',calendar).catch(()=>{metrics.errors++;console.error('Calendar cache save failed')});
  }catch(e){calendar={...calendar,error:e.message}}finally{calendarBusy=false;broadcastState();await checkAlerts().catch(console.error)}
 }
 async function checkAlerts(){
@@ -129,10 +192,20 @@ async function checkAlerts(){
 }
 async function updateJournal(q){
  const gap=lastValidTick&&q.time-lastValidTick>45000,changed=[];
- for(const r of journal){if(r.result!=='監視中')continue;const update=gap?{result:'判定保留',resultReason:'価格監視の中断・順序未確認',closedAt:new Date().toISOString()}:evaluateTrade(r,q);if(update){Object.assign(r,update);changed.push(r)}}
+ for(const r of journal){
+ if(r.result!=='監視中'){
+  if(r.settledTick===q.time&&(r.result==='勝ち'||r.result==='負け')){
+   const hit=evaluateTrade({...r,result:'監視中'},q);
+   if(hit&&hit.result!==r.result){
+    Object.assign(r,{result:'判定保留',resultReason:'同一時刻にTPとSLの両方に到達',pips:null,exitPrice:null});changed.push(r);
+   }
+  }
+  continue;
+ }
+ const update=gap?{result:'判定保留',resultReason:'価格監視の中断・順序未確認',closedAt:new Date().toISOString()}:evaluateTrade(r,q);if(update){Object.assign(r,update,{settledTick:q.time});changed.push(r)}}
  lastValidTick=Math.max(lastValidTick,q.time);
  let fchanged=false;
- for(const f of forecasts){if(f.version!==VERSION)continue;for(const [key,h] of horizons){const o=f.outcomes?.[key];if(!o||o.status!=='pending'||q.time<(f.createdAt??0)+h)continue;if(q.time>f.createdAt+h+5*60000){Object.assign(o,{status:'missed',reason:'目標時刻付近の有効価格なし'});fchanged=true;continue}const move=q.mid-f.price,actual=Math.abs(move)<.02?'neutral':move>0?'buy':'sell';Object.assign(o,{status:'done',actual,correct:f.direction===actual,move:round(move,3),evaluatedAt:q.time});fchanged=true}}
+ for(const f of forecasts){if(f.version!==VERSION)continue;for(const [key,h] of horizons){const o=f.outcomes?.[key];if(!o||o.status!=='pending'||q.time<(f.createdAt??0)+h)continue;if(q.time>f.createdAt+h+5*60000){Object.assign(o,{status:'missed',reason:'目標時刻付近の有効価格なし'});fchanged=true;continue}const move=round(q.mid-f.price,10),actual=Math.abs(move)<.02?'neutral':move>0?'buy':'sell';Object.assign(o,{status:'done',actual,correct:f.direction===actual,move:round(move,3),evaluatedAt:q.time});fchanged=true}}
  if(changed.length){journalRevision++;await write('signal-journal.json',journal)}
  if(fchanged)await write('forecast-history.json',forecasts);
  if(changed.length||fchanged)broadcastState();
@@ -140,8 +213,9 @@ async function updateJournal(q){
 // Only confirmed live ticks affect analysis, position alerts or journal outcomes.
 function acceptStreamQuote(q){
  if(!q||quote&&q.time<quote.time)return;
+ const distinct=!quote||quote.time!==q.time||quote.bid!==q.bid||quote.ask!==q.ask;
  const now=Date.now();feedReceived=now;lastStreamAt=now;feed='connected';quote=q;
- if(q.time>lastEvaluated){lastEvaluated=q.time;void updateJournal(q).catch(e=>console.error('journal:',e.message));const p=positionView(),key=p?.action?.includes('到達')?String(p.updatedAt)+'|'+p.action:'';if(key&&key!==lastPositionAlert){lastPositionAlert=key;void push('reversal','保有ポジションの参考価格到達',p.action).catch(console.error)}}
+ if(distinct&&q.time>=lastEvaluated){lastEvaluated=q.time;void updateJournal(q).catch(e=>console.error('journal:',e.message));const p=positionView(),key=p?.action?.includes('到達')?String(p.updatedAt)+'|'+p.action:'';if(key&&key!==lastPositionAlert){lastPositionAlert=key;void push('position','保有ポジションの参考価格到達',p.action).catch(console.error)}}
  tickPublisher.schedule();
 }
 async function closeMarket(reason){
@@ -175,15 +249,16 @@ async function refreshFallback(){
  if(weekend()||!shouldFetchReference(quote,referenceQuote,market,feed,lastStreamAt,lastReferenceAttempt,referenceRetryAt))return;
  try{await refreshReference()}catch(e){if(Date.now()-restQuoteAt>120000)market='unknown';tickPublisher.schedule()}
 }
+const lastLegacyAt=new Map();
 let evaluationBusy=false,refreshBlocked=false,lastEvaluationBroadcast=0,lastEvaluationSignature='';
-function publishEvaluation(a){const key=JSON.stringify([a.state,a.signal,a.barKey,a.bias,a.score,a.regime,a.reversal,a.earlyReversal?.level,a.earlyReversal?.direction,a.earlyReversal?.reasons,a.marketWatch?.label,Object.values(a.marketWatch?.zones||{}).map(z=>z?[z.low,z.high,z.status,z.source]:null),a.checks?.map(c=>c.pass),a.ready?[a.plan,a.updatedAt]:null]);if(key!==lastEvaluationSignature||Date.now()-lastEvaluationBroadcast>=30000){lastEvaluationSignature=key;lastEvaluationBroadcast=Date.now();broadcastState()}}
+function publishEvaluation(a){const key=JSON.stringify([a.state,a.signal,a.barKey,a.bias,a.score,a.regime,a.reversal,a.earlyReversal?.level,a.earlyReversal?.direction,a.earlyReversal?.reasons,a.marketWatch?.label,Object.values(a.marketWatch?.zones||{}).map(z=>z?[z.low,z.high,z.status,z.source]:null),a.checks?.map(c=>c.pass),a.ready?[a.plan,a.updatedAt]:null,a.fib?.status,a.fib?.confirmed,a.fib?.nearest?.ratio]);if(key!==lastEvaluationSignature||Date.now()-lastEvaluationBroadcast>=30000){lastEvaluationSignature=key;lastEvaluationBroadcast=Date.now();broadcastState()}}
 async function analyze(){
  if(analysisBusy)return;analysisBusy=true;const revision=settingsRevision;
  try{
  if(weekend()){await closeMarket('週末休場（NY時間基準）');return}
  const q=await refreshReference();if(!q)return;
  const now=Date.now();
- if(!barCache||now-barFetched>=90000||!barsCurrent(barCache,now,10000)){
+ if(!barCache||now-barFetched>=90000||!barsCurrent(barCache,now,0)){
   const fetched=await Promise.all(Object.entries(TF).map(async([k,interval])=>{const d=await getJSON('https://biquote.io/api/USDJPY/ohlc?interval='+k+'&limit=200');return [k,cleanBars(d.bars,interval,Date.now())]}));
   barCache=Object.fromEntries(fetched);barFetched=Date.now();
  }
@@ -195,6 +270,7 @@ async function analyze(){
 }
 async function evaluateCached(){
  if(evaluationBusy||market!=='open'||refreshBlocked||!barCache)return;
+ if(settingsFault){if(state.reasons?.[0]!==settingsFault)invalidate(settingsFault);return}
  evaluationBusy=true;
  try{
  const now=Date.now(),latest=quote;
@@ -214,10 +290,11 @@ async function evaluateCached(){
   const sg=position.side==='buy'?1:-1,p={...position};if(!price(p.stopLoss))p.stopLoss=round(p.entry-sg*a.atr*1.5);
   if(!price(p.takeProfit1)){const x=round(p.entry+sg*a.atr*2);if(!price(p.takeProfit2)||(p.takeProfit2-x)*sg>=0)p.takeProfit1=x}
   if(!price(p.takeProfit2)){const x=round(p.entry+sg*a.atr*3);if(!price(p.takeProfit1)||(x-p.takeProfit1)*sg>=0)p.takeProfit2=x}
-  if(['stopLoss','takeProfit1','takeProfit2'].some(k=>p[k]!==position[k])){position={...p,atrAtEntry:a.atr,atrPending:!price(p.stopLoss)||!price(p.takeProfit1)||!price(p.takeProfit2)};await write('position.json',position)}
+  if(['stopLoss','takeProfit1','takeProfit2'].some(k=>p[k]!==position[k])){await commitPosition({...p,atrAtEntry:a.atr,atrPending:!price(p.stopLoss)||!price(p.takeProfit1)||!price(p.takeProfit2)},position)}
  }
  if(a===state&&a.ready&&snapshotReady()){
   const key=a.direction+'|'+a.barKey;
+  if(recordCandidate(diagnosticDays,a,Date.now()))saveDiagnostics();
   if(key!==lastSignalKey){lastSignalKey=key;void push(a.direction,'FX TRADE ASSIST '+a.signal,'条件全一致。参考価格 '+a.plan.entry.toFixed(3)+' / '+a.plan.pips+'pips目標。実際の価格を確認してください。').catch(console.error)}
   // One active simulation at a time; one per confirmed 15m bar. No overlapping win-rate trials.
   if(!journal.some(x=>x.version===VERSION&&x.barKey===a.barKey)&&!journal.some(x=>x.result==='監視中')){
@@ -226,13 +303,14 @@ async function evaluateCached(){
   }
   if(!forecasts.some(x=>x.version===VERSION&&x.key===a.barKey)){forecasts.unshift({version:VERSION,key:a.barKey,createdAt:Date.now(),price:latest.mid,direction:a.direction,outcomes:Object.fromEntries(horizons.map(([k])=>[k,{status:'pending'}]))});forecasts=forecasts.slice(0,1000);await write('forecast-history.json',forecasts)}
  }
- const fibKey=a.zone&&a.fib.status==='ready'&&a.fib.near&&a.fib.direction===a.zone.direction?a.fib.direction+'|'+a.fib.lo+'|'+a.fib.hi+'|'+a.fib.nearest.ratio+'|'+a.fib.confirmed:'';if(fresh&&a===state&&liveQuoteReady()&&fibKey&&fibKey!==lastFibAlert&&currentEvent().level==='none'&&newsState().known){lastFibAlert=fibKey;void push('trend','フィボナッチ水準監視',a.fib.label+(a.fib.confirmed?'・確定足反応あり':'・反応確認待ち')+'。売買候補とは別です。').catch(console.error)}
- if(fresh&&a===state&&liveQuoteReady()&&a.marketWatch.direction!=='neutral'){if(oldTrend&&oldTrend!==a.marketWatch.direction)void push('trend','市場方向の変化','USD/JPY：'+a.marketWatch.label+'。売買候補とは別です。').catch(console.error);oldTrend=a.marketWatch.direction}
- if(a===state&&fresh&&liveQuoteReady()&&Date.now()-a.updatedAt<=15000&&notifyReversal(a.earlyReversal,Date.now())){
+ const alertLive=fresh&&a===state&&liveQuoteReady()&&sameQuote()&&latest.spread<=settings.maxSpread;
+ const fibKey=a.zone&&a.fib.status==='ready'&&a.fib.near&&a.fib.direction===a.zone.direction?a.fib.direction+'|'+a.fib.lo+'|'+a.fib.hi+'|'+a.fib.nearest.ratio+'|'+a.fib.confirmed:'';if(alertLive&&fibKey&&fibKey!==lastFibAlert&&currentEvent().level==='none'&&newsState().known){lastFibAlert=fibKey;void push('trend','フィボナッチ水準監視',a.fib.label+(a.fib.confirmed?'・確定足反応あり':'・反応確認待ち')+'。売買候補とは別です。').catch(console.error)}
+ if(alertLive&&a.marketWatch.direction!=='neutral'){if(oldTrend&&oldTrend!==a.marketWatch.direction)void push('trend','市場方向の変化','USD/JPY：'+a.marketWatch.label+'。売買候補とは別です。').catch(console.error);oldTrend=a.marketWatch.direction}
+ if(alertLive&&Date.now()-a.updatedAt<=15000&&notifyReversal(a.earlyReversal,Date.now())){
   const w=a.earlyReversal;void push('reversal','FX TRADE ASSIST '+w.label,w.reasons.slice(0,3).join(' / ')+'。売買候補ではありません。').catch(console.error);
   console.info('Early reversal:',w.label,w.reasons.join(' / '));
- }else if(!fresh)notifyReversal(null);
- if(a===state&&fresh&&liveQuoteReady()&&!a.earlyReversal.level&&a.reversal!=='変化なし'&&a.reversal!==lastPrep){void push('reversal','反転警戒',a.reversal+'。売買候補ではありません。').catch(console.error)}lastPrep=fresh?a.reversal:'';
+ }else if(!alertLive)notifyReversal(null);
+ if(alertLive&&!a.earlyReversal.level&&a.reversal!=='変化なし'&&a.reversal!==lastPrep&&Date.now()-(lastLegacyAt.get(a.reversal)??0)>=900000){lastLegacyAt.set(a.reversal,Date.now());void push('reversal','反転警戒',a.reversal+'。売買候補ではありません。').catch(console.error)}lastPrep=alertLive?a.reversal:'';
  publishEvaluation(a);
  }catch(e){metrics.errors++;lastAnalysisError=e.message;invalidate(e.message);recordDiagnostic(state)}finally{evaluationBusy=false}
 }
@@ -298,27 +376,35 @@ const server=http.createServer(async(req,res)=>{
  if(req.method==='GET'&&route==='/api/journal')return respond(res,200,{items:journal,stats:stats(journal.filter(x=>x.version===VERSION))});
  if(req.method==='GET'&&route==='/api/config')return respond(res,200,{vapidPublicKey:pushReady?VAPID.public:null});
  if(req.method==='POST'&&route==='/api/logout')return respond(res,200,{ok:true},'application/json; charset=utf-8',{'set-cookie':cookie(req,'',0)});
- if(req.method==='POST'&&route==='/api/settings'){const b=await body(req);const s=normalizeSettings(b);await write('settings-v6.json',s);settings=s;settingsRevision++;invalidate('資金・目標設定を変更しました。再分析待ち');if(process.env.FX_OFFLINE_TEST!=='1'){if(analysisBusy)rerun=true;else void analyze()}return respond(res,200,{ok:true,settings})}
+ if(req.method==='POST'&&route==='/api/settings'){const b=await body(req);const s=normalizeSettings(b);await write('settings-v6.json',s);settings=s;settingsFault="";settingsRevision++;invalidate('資金・目標設定を変更しました。再分析待ち');if(process.env.FX_OFFLINE_TEST!=='1'){if(analysisBusy)rerun=true;else void analyze()}return respond(res,200,{ok:true,settings})}
  if(req.method==='POST'&&route==='/api/position'){
   const b=await body(req);
   if(!['buy','sell','none'].includes(b.side))return fail(res,400,'方向が不正');
-  if(b.side==='none')position={side:'none',updatedAt:new Date().toISOString()};
+  let nextPosition;
+  if(b.side==='none')nextPosition={side:'none',updatedAt:new Date().toISOString()};
   else{
    if(!price(b.entry)||!finite(b.quantity)||Number(b.quantity)<.1||Math.abs(Number(b.quantity)*10-Math.round(Number(b.quantity)*10))>1e-6)return fail(res,400,'数量は0.1Lot以上・0.1刻み。価格も確認してください');
    if(['stopLoss','takeProfit1','takeProfit2'].some(k=>b[k]!=null&&b[k]!==''&&!price(b[k])))return fail(res,400,'価格は正の数値を入力してください');
-   const entry=Number(b.entry),sg=b.side==='buy'?1:-1,a=state.atr,validATR=finite(a)&&a>0&&Date.now()-state.updatedAt<90000&&market==='open';
+   const entry=Number(b.entry),sg=b.side==='buy'?1:-1,a=state.atr,validATR=finite(a)&&a>0&&analysisCurrent();
    const sl=price(b.stopLoss)?Number(b.stopLoss):validATR?round(entry-sg*a*1.5):null;
-   const tp1=price(b.takeProfit1)?Number(b.takeProfit1):validATR?round(entry+sg*a*2):null;
-   const tp2=price(b.takeProfit2)?Number(b.takeProfit2):validATR?round(entry+sg*a*3):null;
-   if(sl!=null&&(sl-entry)*sg>=0||tp1!=null&&(tp1-entry)*sg<=0||tp2!=null&&(tp2-entry)*sg<=0||tp1!=null&&tp2!=null&&(tp2-tp1)*sg<0)return fail(res,400,'SL・利確価格の方向を確認してください');
-   position={side:b.side,entry,quantity:Number(b.quantity),stopLoss:sl,takeProfit1:tp1,takeProfit2:tp2,atrAtEntry:validATR?a:null,atrPending:sl===null,updatedAt:new Date().toISOString()};
+   let tp1=price(b.takeProfit1)?Number(b.takeProfit1):validATR?round(entry+sg*a*2):null;
+   let tp2=price(b.takeProfit2)?Number(b.takeProfit2):validATR?round(entry+sg*a*3):null;
+   if(tp1!=null&&tp2!=null&&(tp2-tp1)*sg<0){
+    if(!price(b.takeProfit1))tp1=null;
+    else if(!price(b.takeProfit2))tp2=null;
+   }
+   // A manual stop may protect profit, but only below a live bid / above a live ask.
+   const exit=b.side==='buy'?quote?.bid:quote?.ask;
+   const invalidStop=sl!=null&&(sl-entry)*sg>=0&&(!liveQuoteReady()||!price(exit)||(exit-sl)*sg<=0);
+   if(invalidStop||tp1!=null&&(tp1-entry)*sg<=0||tp2!=null&&(tp2-entry)*sg<=0||tp1!=null&&tp2!=null&&(tp2-tp1)*sg<0)return fail(res,400,'SL・利確価格の方向を確認してください');
+   nextPosition={side:b.side,entry,quantity:Number(b.quantity),stopLoss:sl,takeProfit1:tp1,takeProfit2:tp2,atrAtEntry:validATR?a:null,atrPending:sl===null||tp1===null||tp2===null,updatedAt:new Date().toISOString()};
   }
-  await write('position.json',position);broadcastState();return respond(res,200,{ok:true,position});
+  await commitPosition(nextPosition);broadcastState();return respond(res,200,{ok:true,position:positionView()});
  }
- if(req.method==='POST'&&route==='/api/journal/clear'){const b=await body(req);if(b.confirm!=='CLEAR')return fail(res,400,'確認が必要');if(b.scope==='all')journal=[];else journal=journal.filter(x=>x.version!==VERSION);journalRevision++;await write('signal-journal.json',journal);broadcastState();return respond(res,200,{ok:true})}
+ if(req.method==='POST'&&route==='/api/journal/clear'){const b=await body(req);if(b.confirm!=='CLEAR')return fail(res,400,'確認が必要');const keep=b.scope==='all'?[]:journal.filter(x=>x.version!==VERSION);await write('signal-journal.json',keep);journal=keep;journalRevision++;broadcastState();return respond(res,200,{ok:true})}
  if(req.method==='POST'&&route==='/api/reconnect'){if(feedBusy||Date.now()-lastFeedAttempt<15000)return fail(res,429,'しばらくお待ちください');await stopFeed();lastFeedAttempt=0;if(process.env.FX_OFFLINE_TEST!=='1'){void startFeed();void analyze()}return respond(res,200,{ok:true})}
- if(req.method==='POST'&&route==='/api/subscribe'){const b=await body(req),sub=b.subscription;if(!pushEndpointOk(sub?.endpoint)||!sub?.keys?.p256dh||!sub?.keys?.auth)return fail(res,400,'通知登録が不正');subscriptions=subscriptions.filter(x=>(x.subscription??x).endpoint!==sub.endpoint);subscriptions.push({subscription:sub,preferences:b.preferences||{}});await write('subscriptions.json',subscriptions);return respond(res,201,{ok:true})}
- if(req.method==='POST'&&route==='/api/unsubscribe'){const b=await body(req);subscriptions=subscriptions.filter(x=>(x.subscription??x).endpoint!==b.endpoint);await write('subscriptions.json',subscriptions);return respond(res,200,{ok:true})}
+ if(req.method==='POST'&&route==='/api/subscribe'){const b=await body(req),sub=b.subscription;if(!pushEndpointOk(sub?.endpoint)||!sub?.keys?.p256dh||!sub?.keys?.auth)return fail(res,400,'通知登録が不正');const next=subscriptions.filter(x=>(x.subscription??x).endpoint!==sub.endpoint);next.push({subscription:sub,preferences:b.preferences||{}});await write('subscriptions.json',next);subscriptions=next;return respond(res,201,{ok:true})}
+ if(req.method==='POST'&&route==='/api/unsubscribe'){const b=await body(req);const next=subscriptions.filter(x=>(x.subscription??x).endpoint!==b.endpoint);await write('subscriptions.json',next);subscriptions=next;return respond(res,200,{ok:true})}
  if(req.method==='POST'&&route==='/api/push-test'){const b=await body(req);if(!b.endpoint)return fail(res,400,'端末を指定してください');const r=await push('test','FX TRADE ASSIST','テスト通知です',b.endpoint);return respond(res,r.sent?200:503,r.sent?r:{...r,error:'通知を送信できませんでした'})}
  return fail(res,404,'ページが見つかりません');
  }catch(e){if(!res.headersSent)fail(res,400,e.message);else res.end()}
@@ -331,7 +417,12 @@ if(process.env.FX_OFFLINE_TEST!=='1'){
  void refreshCalendar();void refreshNews();void analyze();void startFeed();
  setInterval(()=>void analyze(),30000);
  setInterval(()=>void sampleLead(),LEAD_INTERVAL);
- setInterval(()=>{if(!analysisBusy)void evaluateCached()},5000);
+ setInterval(()=>{
+  if(analysisBusy)return;
+  const t=Date.now();
+  if(market==='open'&&barCache&&!barsCurrent(barCache,t,0)&&t-barFetched>=10000&&!refreshBlocked)void analyze();
+  else void evaluateCached();
+ },5000);
  setInterval(()=>{if(!weekend())void refreshCalendar()},300000);
  setInterval(()=>{if(!weekend())void refreshNews()},600000);
  setInterval(()=>void watchdog().catch(console.error),5000);

@@ -8,7 +8,7 @@ const none=(label='有効なライブ価格・確定足を確認中')=>({level:0
 // Anchor on the recent established 15m trend, falling back to the hourly
 // trend in mixed conditions. The anchor is independent of the entry score.
 export function reversalWatch(bars,trends,q,{live=true,maxSpread=.03}={}){
- if(!live||!price(q?.mid)||!finite(q?.spread)||q.spread<0||q.spread>maxSpread)return none();
+ if(!live||!price(q?.mid)||!finite(q?.spread)||q.spread<0||q.spread>maxSpread+1e-10)return none();
  const b=bars['5m'],m=bars['15m'];
  if(!b||b.length<60||!m||m.length<60)return none();
  const prior=m.slice(0,-1).map(x=>x.close),e20=ema(prior,20),e50=ema(prior,50),slope=e20-ema(prior.slice(0,-3),20);
@@ -54,12 +54,12 @@ export function marketWatch(bars,trends,structure,q,{live=true,maxSpread=.03}={}
  const dirs=['1h','15m','5m'].map(k=>trends[k]?.direction||'neutral');
  const up=dirs.filter(x=>x==='buy').length,down=dirs.filter(x=>x==='sell').length;
  const direction=up===3?'buy':down===3?'sell':up>=2?'buy':down>=2?'sell':'neutral';
- const label=up===3?'上昇・3時間足一致':down===3?'下降・3時間足一致':up>=2?'上昇寄り・時間足不一致':down>=2?'下降寄り・時間足不一致':'方向混在・明確な優勢なし';
+ const label=up===3?'上昇・3つの時間足が一致':down===3?'下降・3つの時間足が一致':up>=2?'上昇寄り・時間足不一致':down>=2?'下降寄り・時間足不一致':'方向混在・明確な優勢なし';
  const b=bars['15m'],a=atr(b);
- if(!live||!price(q?.mid)||!finite(q?.spread)||q.spread>maxSpread||!Number.isFinite(a)||a<=0)return {label,direction,zones:null,reason:'価格・確定足またはスプレッドを確認中'};
- const half=Math.max(.005,a*.20),limit=a*2;
+ if(!live||!price(q?.mid)||!finite(q?.spread)||q.spread>maxSpread+1e-10||!Number.isFinite(a)||a<=0)return {label,direction,zones:null,reason:'価格・確定足またはスプレッドを確認中'};
+ const half=a*.20,limit=a*2;
  // Raw pivot levels are included even if current price sits in their bands.
- const recent=b.slice(-80,-2);
+ const recent=b.slice(-80);
  const levels=[{value:trends['15m'].e20,source:'15分EMA20'},{value:trends['15m'].e50,source:'15分EMA50'}];
  for(let i=2;i<recent.length-2;i++){
   const x=recent[i],neighbors=[recent[i-2],recent[i-1],recent[i+1],recent[i+2]];
@@ -75,7 +75,8 @@ export function marketWatch(bars,trends,structure,q,{live=true,maxSpread=.03}={}
   return {low,high,source:ref.source,status:q.mid>=low&&q.mid<=high?'価格帯内':side==='buy'?'下方の監視帯':'上方の監視帯',distancePips:round(Math.max(0,side==='buy'?(q.mid-high)/.01:(low-q.mid)/.01),1)};
  };
  const zones={buy:zone('buy'),sell:zone('sell')};
- return {label,direction,zones,overlap:zoneOverlap(zones),reason:'確定足EMA・支持抵抗の近傍（15分ATR±0.2倍）。到達しても売買条件成立ではありません。'};
+ const shared=!!zones.buy&&zones.buy.source===zones.sell?.source&&zones.buy.source.includes('EMA');
+ return {label,direction,zones,overlap:zoneOverlap(zones),shared,reason:(shared?'両帯は同じEMAが基準です。':'')+'確定足EMA・支持抵抗の近傍（15分ATR±0.2倍）。到達しても売買条件成立ではありません。'};
 }
 
 // Two consecutive valid evaluations for early warning, instant escalation,

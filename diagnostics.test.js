@@ -24,3 +24,14 @@ test('fresh opposing news blocks a previously ready direction',()=>{
  assert.equal(newsAllowsDirection({known:false,score:0},'buy'),false);
  assert.equal(newsAllowsDirection({known:true,score:0},'buy'),true);
 });
+
+import {recordCandidate} from './diagnostics.js';
+test('a candidate between 30s samples is preserved, with target and RR counted independently',()=>{
+ const days={},x={checks:[{id:'data',pass:true},{id:'trend',pass:true},{id:'reward',pass:false}],previewPlan:{checks:{target:false,rr:true}}};
+ sampleDecision(days,x,now);
+ const a={barKey:'1',ready:true,direction:'buy',checks:x.checks.map(c=>({...c,pass:true}))};
+ assert.equal(sampleDecision(days,a,now+5000),false);
+ assert.equal(recordCandidate(days,a,now+5000),true);
+ assert.equal(recordCandidate(days,a,now+10000),false);
+ const d=days[jstDay(now)];assert.equal(d.ready,0);assert.equal(d.candidates602.buy,1);assert.equal(d.strict602.onlyTarget,1);assert.equal(d.strict602.rr,0);
+});
