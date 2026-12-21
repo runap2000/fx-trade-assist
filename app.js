@@ -13,18 +13,19 @@ function notice(id,text,warn=false){set(id,text);$(id).className='notice'+(warn?
 function toast(s){clearTimeout(toastTimer);set('toast',s);$('toast').hidden=false;toastTimer=setTimeout(()=>$('toast').hidden=true,4200)}
 async function api(route,body){const r=await fetch(route,{cache:'no-store',credentials:'same-origin',...(body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})});if(r.status===401){loggingOut=true;location.assign('/login');throw Error('再ログインしてください')}const d=await r.json();if(!r.ok)throw Error(d.error||'処理に失敗しました');return d}
 function now(){return Date.now()+serverOffset}
-function fresh(){return connected&&liveQuote&&now()-liveQuote.time<=45000&&Date.now()-packetAt<=45000}
+function displayFresh(){return !!(connected&&liveQuote&&latest?.market==='open'&&now()-liveQuote.time<=45000&&Date.now()-packetAt<=15000)}
+function fresh(){return displayFresh()&&liveQuote.source==='stream'&&latest?.feed==='connected'&&now()-liveQuote.time<=5000}
 function isReady(a){return fresh()&&tickValid&&a?.ready&&a.plan&&now()-a.updatedAt<=90000&&latest?.event?.level==='none'}
 function currentAnalysis(){
  const a=latest?.analysis||{};
  if(latest?.market==='closed')return {...a,state:'closed',signal:'市場休場',ready:false,plan:null,reasons:['外国為替市場は休場中です。新規売買の判定を停止しています。']};
  if(!connected)return {state:'blocked',signal:'接続待ち',ready:false,reasons:['通信接続が確認できないため、古い判断は表示しません。']};
- if(!fresh())return {state:'blocked',signal:'価格待ち',ready:false,reasons:['最新価格が取得できていません。']};
+ if(!displayFresh())return {state:'blocked',signal:'価格待ち',ready:false,reasons:['最新価格が取得できていません。']};
  if(now()-a.updatedAt>90000)return {state:'blocked',signal:'分析待ち',ready:false,reasons:['分析結果が古くなりました。再判定を待ってください。']};
  if(a.ready&&!isReady(a))return {...a,state:'blocked',signal:'再判定待ち',ready:false,plan:null,checks:[],rows:[],trend:null,score:null,count:null,chart:[],fib:null,zone:null,structure:null,reasons:['最新価格またはリスク条件が変化しました。分析を更新します。']};
  return a;
 }
-function renderQuote(){const f=fresh(),q=f?liveQuote:null;set('price',fmt(q?.mid));set('bid',fmt(q?.bid));set('ask',fmt(q?.ask));set('spread',q?fmt(q.spread/.01,1)+'pips':'---');pill('connection',latest?.market==='closed'?'市場休場':f?'リアルタイム':connected?'価格確認中':'再接続中',f?'ok':'warn');set('freshness',q?'価格更新 '+Math.max(0,Math.floor((now()-q.time)/1000))+'秒前':'有効な価格を待っています')}
+function renderQuote(){const f=fresh(),q=displayFresh()?liveQuote:null,age=q?Math.max(0,Math.floor((now()-q.time)/1000)):null;set('price',fmt(q?.mid));set('bid',fmt(q?.bid));set('ask',fmt(q?.ask));set('spread',q?fmt(q.spread/.01,1)+'pips':'---');const label=latest?.market==='closed'?'市場休場':f?'リアルタイム':q?(age>=5?'価格更新遅延':q.source==='reference'?'補助取得':'ライブ復旧待ち'):connected?'価格確認中':'再接続中';pill('connection',label,f?'ok':'warn');set('freshness',q?'価格更新 '+age+'秒前'+(q.source==='reference'?'（補助価格・判定には不使用）':''):'有効な価格を待っています')}
 function playSound(kind='buy'){if(!soundEnabled)return;try{const AC=window.AudioContext||window.webkitAudioContext;audio=audio||new AC();audio.resume().catch(()=>{});const seq=kind==='sell'?[760,540]:[540,760];seq.forEach((freq,i)=>{const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime+i*.18;o.frequency.value=freq;g.gain.setValueAtTime(.001,t);g.gain.exponentialRampToValueAtTime(.16,t+.025);g.gain.exponentialRampToValueAtTime(.001,t+.14);o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+.16)})}catch(e){toast('音声の再生に対応していません')}}
 function renderDecision(a){
  const status=['buy','sell','watch','wait','blocked','closed'].includes(a.state)?a.state:'wait';
@@ -59,7 +60,18 @@ function renderSettings(s){if(!s||settingsDirty)return;if(!loadedSettings||docum
 async function loadJournal(revision){if(fetchingJournal)return;fetchingJournal=true;try{const d=await api('/api/journal');records=d.items||[];journalRevision=revision;const root=$('journal');root.replaceChildren();if(!records.length)root.append(el('div','empty','記録はまだありません'));for(const r of records.slice(0,100)){const item=el('div','record'),row=el('div','statusline');row.append(el('b','',r.signal||dir(r.side)),el('b',r.result==='勝ち'?'green':r.result==='負け'?'red':'amber',r.result));item.append(row,el('small','',time(r.time)+' / '+(r.version||'旧版')),el('p','','Entry '+fmt(r.entry)+' | SL '+fmt(r.stopLoss)+' | TP '+fmt(r.takeProfit1)),el('small','',r.resultReason||r.reason||''));root.append(item)}}catch(e){toast(e.message)}finally{fetchingJournal=false}}
 function renderAll(){if(!latest)return;renderQuote();const a=currentAnalysis();renderDecision(a);renderTechnical(a);renderEvent();renderNews(latest);renderPosition(latestPosition);renderStats(latest);renderSettings(latest.settings);const m=latest.monitor||{};set('monitor','サーバー監視：'+(m.freshAnalysis?'分析更新中':'確認中')+' / 分析 '+(m.analysis??0)+'回 / API '+(m.requests??0)+'回 / エラー '+(m.errors??0)+'回'+(m.lastError?' / 最終エラー：'+m.lastError:''));if(journalRevision!==latest.journalRevision)void loadJournal(latest.journalRevision)}
 function applySnapshot(d){latest=d;liveQuote=d.quote;latestPosition=d.position;serverOffset=d.serverTime-Date.now();packetAt=Date.now();tickValid=!!d.analysis?.ready;renderAll()}
-function connect(){if(loggingOut)return;clearTimeout(reconnectTimer);if(ws&&[WebSocket.CONNECTING,WebSocket.OPEN].includes(ws.readyState))return;const p=location.protocol==='https:'?'wss:':'ws:';ws=new WebSocket(p+'//'+location.host+'/stream');ws.onopen=()=>{connected=true;packetAt=Date.now();previousCandidate=null};ws.onmessage=e=>{try{const msg=JSON.parse(e.data);if(msg.type==='snapshot')applySnapshot(msg.data);if(msg.type==='tick'){packetAt=Date.now();serverOffset=msg.serverTime-Date.now();liveQuote=msg.quote;latestPosition=msg.position;const changed=tickValid!==msg.valid;tickValid=!!msg.valid;renderQuote();renderPosition(latestPosition);if(changed){renderDecision(currentAnalysis());renderTechnical(currentAnalysis())}}}catch(err){console.warn('表示更新',err)}};ws.onerror=()=>ws.close();ws.onclose=()=>{connected=false;tickValid=false;liveQuote=null;renderAll();reconnectTimer=setTimeout(connect,4000)}}
+function connect(){
+ if(loggingOut)return;clearTimeout(reconnectTimer);if(ws&&[WebSocket.CONNECTING,WebSocket.OPEN].includes(ws.readyState))return;
+ const p=location.protocol==='https:'?'wss:':'ws:',sock=new WebSocket(p+'//'+location.host+'/stream');ws=sock;
+ sock.onopen=()=>{if(ws!==sock)return;connected=true;packetAt=Date.now();previousCandidate=null};
+ sock.onmessage=e=>{if(ws!==sock)return;try{const msg=JSON.parse(e.data);if(msg.type==='snapshot')applySnapshot(msg.data);if(msg.type==='tick'){
+  const wasFresh=fresh(),oldMarket=latest?.market;packetAt=Date.now();serverOffset=msg.serverTime-Date.now();liveQuote=msg.quote;latestPosition=msg.position;
+  if(latest){if(msg.market)latest.market=msg.market;if(msg.feed)latest.feed=msg.feed}
+  const changed=tickValid!==msg.valid||wasFresh!==fresh()||oldMarket!==latest?.market;tickValid=!!msg.valid;renderQuote();renderPosition(latestPosition);if(changed){renderDecision(currentAnalysis());renderTechnical(currentAnalysis())}
+ }}catch(err){console.warn('表示更新',err)}};
+ sock.onerror=()=>sock.close();sock.onclose=()=>{if(ws!==sock)return;connected=false;tickValid=false;liveQuote=null;renderAll();reconnectTimer=setTimeout(connect,2000)};
+}
+function checkConnection(){if(loggingOut||!ws)return;if(connected&&Date.now()-packetAt>15000){connected=false;tickValid=false;liveQuote=null;if(ws)ws.close();renderAll()}else if(ws.readyState===WebSocket.CLOSED)connect()}
 async function initial(){try{const d=await api('/api/state');applySnapshot(d)}catch(e){toast(e.message)}finally{connect()}}
 $('riskForm').addEventListener('input',()=>settingsDirty=true);
 $('riskForm').addEventListener('submit',async e=>{e.preventDefault();const b=Object.fromEntries(settingsKeys.map(k=>[k,Number($(k).value)/(k==='marginReserve'?100:1)]));try{const d=await api('/api/settings',b);settingsDirty=false;loadedSettings=false;renderSettings(d.settings);toast('設定を保存しました。再分析します。')}catch(e){toast(e.message)}});
@@ -80,6 +92,6 @@ $('logout').onclick=async()=>{try{loggingOut=true;await api('/api/logout',{});if
 $('clearJournal').onclick=async()=>{if(!confirm('新ルールの模擬記録を削除しますか？ 旧版の記録は残ります。'))return;try{await api('/api/journal/clear',{confirm:'CLEAR'});journalRevision=-1;toast('新ルールの記録を消去しました')}catch(e){toast(e.message)}};
 $('exportJournal').onclick=async()=>{try{const d=await api('/api/journal'),keys=['version','time','signal','side','entry','stopLoss','takeProfit1','takeProfit2','result','exitPrice','pips','closedAt','resultReason'];const cell=v=>{let s=String(v??'');if(/^[=+@\-]/.test(s)&&!/^-[0-9.]+$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};const csv='\ufeff'+[keys.join(','),...d.items.map(r=>keys.map(k=>cell(r[k])).join(','))].join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=el('a');a.href=url;a.download='FX_TRADE_ASSIST_journal_'+new Date().toISOString().slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){toast(e.message)}};
 let lastFresh=false,lastReady=false;
-setInterval(()=>{renderQuote();renderEvent();const f=!!fresh(),r=!!isReady(latest?.analysis);if(f!==lastFresh||r!==lastReady){lastFresh=f;lastReady=r;renderDecision(currentAnalysis());renderTechnical(currentAnalysis());renderPosition(latestPosition)}},1000);
-window.addEventListener('resize',()=>drawChart(currentAnalysis()));document.addEventListener('visibilitychange',()=>{if(!document.hidden){if(!connected)connect();renderAll()}});
+setInterval(()=>{checkConnection();renderQuote();renderEvent();const f=!!fresh(),r=!!isReady(latest?.analysis);if(f!==lastFresh||r!==lastReady){lastFresh=f;lastReady=r;renderDecision(currentAnalysis());renderTechnical(currentAnalysis());renderPosition(latestPosition)}},1000);
+window.addEventListener('resize',()=>drawChart(currentAnalysis()));document.addEventListener('visibilitychange',()=>{if(!document.hidden){checkConnection();renderAll()}});
 initial();
