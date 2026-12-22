@@ -2,12 +2,12 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.0.2</title>
+<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.0.3</title>
 <link rel="stylesheet" href="/style.css"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
-<script src="/app.js?v=602" defer></script>
+<script src="/app.js?v=603" defer></script>
 </head>
 <body>
-<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.0.2</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
+<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.0.3</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
 <main>
 <section class="quote"><div class="quote-top"><span class="eyebrow">米ドル / 日本円</span><span id="connection" class="pill warn">接続確認中</span></div><div id="price" class="price">---.---</div><div class="quote-meta"><span>Bid <b id="bid">---</b></span><span>Ask <b id="ask">---</b></span><span>Spread <b id="spread">---</b></span></div><small id="freshness" class="muted">有効な価格を待っています</small></section>
 <section id="decision" class="decision wait" aria-live="polite"><div class="decision-top"><span class="eyebrow">いまの総合判断</span><span id="modeLabel" class="pill neutral">厳格モード</span></div><div class="decision-title"><span id="signalIcon" class="signal-icon">—</span><h1 id="signal">データ確認中</h1></div><p id="decisionReason">判定条件を確認しています。</p><div class="statusline"><span>条件一致</span><b id="passed">-- / --</b></div><div class="progress" aria-hidden="true"><div id="progressFill"></div></div><small class="muted">条件の一致数であり、予測勝率ではありません。</small></section>
@@ -22,6 +22,6 @@
 <section class="card"><div class="section-head"><h2>検証成績</h2><span class="pill neutral">v6.0.2 以降</span></div><div class="stats-grid"><div class="winrate"><label>参考勝率</label><strong id="winRate">--%</strong><small id="sample">確定0件</small></div><div><label>勝ち</label><b id="wins" class="green">0</b><label>負け</label><b id="losses" class="red">0</b></div></div><div class="summary-grid"><div><label>監視中</label><b id="pending">0</b></div><div><label>集計除外</label><b id="excluded">0</b></div><div><label>合計pips</label><b id="netPips">--</b></div></div><p id="statNote" class="muted">参考勝率は模擬シグナルのTP1／SL到達で算出し、実績損益ではありません。</p><details><summary>予測方向の的中率と旧版成績</summary><div class="summary-grid" id="forecastStats"></div><p id="legacy" class="muted"></p><p class="muted">方向予測は候補時のみ記録。時間軸が重なるため独立試行ではありません。</p></details><details><summary>ジャーナル一覧・CSV</summary><div class="buttons"><button id="exportJournal" type="button">CSV出力</button><button id="clearJournal" type="button" class="danger">新ルールの履歴消去</button></div><div id="journal"></div></details></section>
 <section class="card" id="settingsCard"><div class="section-head"><h2>資金・取引条件の設定</h2><span class="pill neutral">手動管理</span></div><form id="riskForm" class="form"><label>口座資金（円）<input id="balance" type="number" min="1000" step="100" required></label><label>利用可能証拠金（円）<input id="available" type="number" min="0" step="100" required></label><label>1回の許容損失（円）<input id="limit" type="number" min="100" step="100" required></label><label>最低目標（pips）<input id="minTarget" type="number" min="5" max="200" step="1" required></label><label>最大目標（pips）<input id="maxTarget" type="number" min="5" max="200" step="1" required></label><label>スプレッド上限（円）<input id="maxSpread" type="number" min="0.001" max="0.2" step="0.001" required></label><label>滑り余裕（円）<input id="slippage" type="number" min="0" max="0.2" step="0.001" required></label><label>証拠金の予備率（%）<input id="marginReserve" type="number" min="10" max="90" step="1" required></label><button type="submit" class="primary full">設定を保存・再判定</button></form><p id="riskNote" class="muted">LINE FXの取引単位1,000通貨、証拠金率4%で参考上限を算出。利用可能証拠金は手動で最新値を入力してください。</p></section>
 <section class="card"><h2>通知と接続</h2><div class="buttons"><button id="soundToggle">通知音：OFF</button><button id="soundTest">音テスト</button><button id="pushToggle">スマホ通知：設定</button><button id="pushTest">通知テスト</button><button id="reconnect">手動再接続</button><button id="logout">ログアウト</button></div><div id="monitor" class="muted">サーバー監視状態を確認中</div></section>
-<footer>FX TRADE ASSIST v6.0.2 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
+<footer>FX TRADE ASSIST v6.0.3 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
 </main><div id="toast" role="status" hidden></div>
 </body></html>

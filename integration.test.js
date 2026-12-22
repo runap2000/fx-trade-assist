@@ -27,7 +27,7 @@ const msg=[], warn=console.warn, log=console.log,err=console.error;
 let S;
 try{
 await fs.mkdir(dir);
-for(const file of ['engine.js','market-watch.js','diagnostics.js','quote-flow.js','lead-study.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+for(const file of ['engine.js','market-watch.js','diagnostics.js','quote-flow.js','lead-study.js','session-gaps.js','comparison.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
 await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
 Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-local-fixture'});
 let serverCode=await fs.readFile(join(root,'server.js'),'utf8');
@@ -40,7 +40,7 @@ state=d.a; quote=d.q; barCache=d.bars; barFetched=d.barFetched??Date.now(); mark
 export function readBack(){return {journal,position,settings,state,metrics,forecasts}}
 export function setForecasts(a){forecasts=a}
 export function close(){tickPublisher.cancel();server.closeAllConnections();server.close()}
-export {server,snapshot,snapshotReady,leadZones,acceptStreamQuote,evaluateCached,refreshCalendar,refreshNews,currentEvent,positionView,analyze,newsState,updateJournal};
+export {server,snapshot,snapshotReady,broadcastTick,refreshFallback,leadZones,acceptStreamQuote,evaluateCached,refreshCalendar,refreshNews,currentEvent,positionView,analyze,newsState,updateJournal};
 `;
 await fs.writeFile(join(tmp,'local.mjs'),serverCode);
 await fs.writeFile(join(dir,'settings-v6.json'),'{"limit":');
@@ -97,6 +97,33 @@ setup({...first,updatedAt:now-180000,direction:'sell'},q(160.1),{pos});
 const stale=S.snapshot();
 assert.equal(stale.position.protect,null);assert.doesNotMatch(stale.position.action,/反転/);
 });
+await t.test('stale wait is cleared on the server, fresh same-price tick re-evaluates and records no phantom candidate',async()=>{
+ const safe=q(160.836,160.861);
+ const sideways=structuredClone(f.bars);sideways['1h']=sideways['1h'].map(x=>({...x,close:160,open:160,high:160.1,low:159.9}));
+ const a=analyzeMarket({...f,bars:sideways,quote:safe});assert(!a.ready);
+ setup(a,safe,{bars:sideways,pos:{side:'none'},journal:[]});
+ clock=now+6000;
+ assert.equal(S.snapshot().analysis.signal,'価格待ち');assert.deepEqual(S.snapshot().analysis.checks,[]);
+ const before=S.readBack().metrics.analysis;
+ S.acceptStreamQuote({...safe,time:clock});S.broadcastTick();
+ assert(S.readBack().metrics.analysis>before);
+ assert.equal(S.snapshot().analysis.checks.length,12);assert.equal(S.snapshot().analysis.ready,false);
+ assert.equal(S.readBack().journal.length,0);assert(S.snapshot().diagnostics.compare603.valid>0);
+ clock=now;
+});
+await t.test('failed price reference recovers with live tick and fallback without waiting a full analysis cycle',async()=>{
+ const v=q(160.836,160.861);
+ const a=at(v);setup(a,v,{pos:{side:'none'},journal:[]});
+ globalThis.fetch=async()=>{throw Error('timeout')};
+ await S.analyze();assert(S.snapshot().monitor.errorTypes['タイムアウト']>=1);
+ clock=now+7000;
+ globalThis.fetch=async()=>Response.json({...v,timestamp:clock,symbol:'USDJPY',marketState:'open'});
+ await S.refreshFallback();await new Promise(r=>setImmediate(r));
+ assert(!S.snapshot().analysis.ready);
+ S.acceptStreamQuote({...v,time:clock});S.broadcastTick();
+ assert.equal(S.snapshot().analysis.checks.length,12);assert.equal(S.snapshot().monitor.lastError,'');
+ assert(!S.readBack().journal.length);clock=now;
+});
 await t.test('cold restart retains recent releases missing from upcoming events',async()=>{
  const e={id:'release',time:now-240000};
  globalThis.fetch=async()=>Response.json({events:[]});
@@ -106,4 +133,95 @@ await t.test('cold restart retains recent releases missing from upcoming events'
  globalThis.fetch=async()=>new Response('<rss><channel><item><title>incomplete');await S.refreshNews();assert.equal(S.newsState().known,false);
 });
 }finally{Date.now=trueNow;console.error=err;console.warn=warn;console.info=log;globalThis.fetch=offlineFetch;if(S)S.close();await fs.rm(tmp,{recursive:true,force:true})}
+});
+
+const {addComparison,compareRules,remainingLevels,replayRules}=await mod('comparison.js');
+test('both sides of comparison are isolated from live thresholds, alerts and the plan',()=>{
+ const before=structuredClone({a:A,f});
+ const b=compareRules(A,f.bars,DEFAULTS);
+ assert(b.strict&&b.lower&&b.two&&b.levels&&b.both);
+ assert.deepEqual({a:A,f},before);
+ const s={...DEFAULTS,minTarget:90,maxTarget:100};
+ const blocked=analyzeMarket({...f,settings:s});
+ assert(!blocked.ready);assert.equal(blocked.plan,null);
+ const comp=compareRules(blocked,f.bars,s);
+ assert(!comp.strict);assert(comp.lower);
+ const inverse=p=>320-p;
+ const mirrored=Object.fromEntries(Object.entries(f.bars).map(([tf,bars])=>[tf,bars.map(x=>({...x,high:inverse(x.low),low:inverse(x.high),open:inverse(x.open),close:inverse(x.close)}))]));
+ const sell=analyzeMarket({...f,bars:mirrored,quote:q(inverse(f.quote.ask),inverse(f.quote.bid))});
+ assert.equal(sell.direction,'sell');assert(sell.ready);
+ const d={};
+ for(const a of [A,A,sell,sell])addComparison(d,a,a===A?f.bars:mirrored,DEFAULTS);
+ assert.equal(d.valid,4);assert.equal(d.counts.strict,2);assert.equal(d.counts.both,2);
+ assert.equal(s.minTarget,90);assert.equal(DEFAULTS.minTarget,30);
+});
+test('no proposal bypasses spread, score, risk, trigger, reversal, news or stale data; H1 cannot oppose',()=>{
+ for(const id of ['data','risk','score','event','news','spread','location','trigger','ema','reversal']){
+  const a=structuredClone(A);a.ready=false;checks(a,id).pass=false;
+  assert(Object.values(compareRules(a,f.bars,DEFAULTS)).every(x=>!x),id);
+ }
+ const wrong=structuredClone(A);wrong.ready=false;checks(wrong,'trend').pass=false;
+ wrong.trend['1h'].direction='sell';
+ assert(Object.values(compareRules(wrong,f.bars,DEFAULTS)).every(x=>!x));
+ wrong.trend['1h'].direction='neutral';
+ const variants=compareRules(wrong,f.bars,DEFAULTS);assert(variants.two);assert(!variants.lower);
+ const far=at(q(160.836,160.861));assert(!far.previewPlan.checks.rr);
+ assert(!compareRules(far,f.bars,DEFAULTS).lower);
+});
+test('only a confirmed close removes an old pivot in the comparison',()=>{
+ const bars=[2,3,6,3,2,3,6.2].map((high,i)=>({time:i,high,low:1,close:high-.5}));
+ assert.deepEqual(remainingLevels(bars,5,1).resistances,[6]);
+ bars.at(-1).close=6.1;
+ assert.deepEqual(remainingLevels(bars,5,1).resistances,[]);
+ const flip=bars.map(x=>({...x,high:10-x.low,low:10-x.high,close:10-x.close}));
+ assert.deepEqual(remainingLevels(flip,5,1).supports,[]);
+ flip.at(-1).close=4;
+ assert.deepEqual(remainingLevels(flip,5,1).supports,[4]);
+});
+test('replay excludes future bars, stale/future/missing quotes and incomplete histories; deduplicates 15m',async()=>{
+ const raw=Object.fromEntries(Object.entries(f.bars).map(([tf,b])=>[tf,b.map(x=>({...x,openTime:x.time}))]));
+ const row=(t,ts=t)=>({t,q:[f.quote.mid,ts,'test',f.quote.bid,f.quote.ask]});
+ const input=[row(now),row(now+30000),row(now+60000,now),row(now+90000,now+90001),{t:now+120000,q:null}];
+ const report=await replayRules(raw,input,DEFAULTS);
+ assert.equal(report.valid,2);assert.equal(report.skipQuote,3);assert.equal(report.counts.strict,1);
+ assert(!('last'in report));assert(!('plan'in report));
+ raw['5m'].push({openTime:base,open:1,high:500,low:1,close:1});
+ assert.deepEqual(await replayRules(raw,input,DEFAULTS),report);
+ raw['5m'].splice(-4,1);
+ const blocked=await replayRules(raw,input,DEFAULTS);assert.equal(blocked.valid,0);assert.equal(blocked.skipBars,2);
+});
+
+test('cold startup replays saved observations with only the usual quote and candle requests and does not create orders',async()=>{
+ const tmp=await fs.mkdtemp(join(tmpdir(),'fx-replay-')),dir=join(tmp,'isolated');
+ const oldNow=Date.now,priorFetch=globalThis.fetch,info=console.info,original={...process.env};
+ let S;
+ try{
+  await fs.mkdir(dir);
+  for(const file of ['engine.js','market-watch.js','diagnostics.js','quote-flow.js','lead-study.js','comparison.js','session-gaps.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+  await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
+  Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-compare-fixture'});
+  const src=await fs.readFile(join(root,'server.js'),'utf8');
+  await fs.writeFile(join(tmp,'local.mjs'),src.slice(0,src.indexOf('server.listen(PORT'))+'export {snapshot,analyze,server,tickPublisher,journal};');
+  const saved=JSON.stringify({slot:Math.floor(now/30000),t:now,q:[[f.quote.mid,now,'test',f.quote.bid,f.quote.ask],...Array(9).fill(null)]})+'\n';
+  await fs.writeFile(join(dir,'lead-study-v1.jsonl'),saved);
+  const calls=[],logged=[];Date.now=()=>now+1500;console.info=(...x)=>logged.push(x);
+  globalThis.fetch=async url=>{
+   calls.push(url);
+   const u=new URL(url),tf=u.searchParams.get('interval');
+   if(!tf)return Response.json({...f.quote,marketState:'open',timestamp:now,symbol:'USDJPY'});
+   return Response.json({bars:f.bars[tf].map(x=>({...x,openTime:x.time})).reverse()});
+  };
+  S=await import(pathToFileURL(join(tmp,'local.mjs')));
+  await S.analyze();await new Promise(r=>setImmediate(r));
+  assert.equal(calls.length,4);assert.equal(logged.filter(x=>x[0]==='Rule replay:').length,1);
+  const d=S.snapshot();assert.equal(d.monitor.ruleReplay.counts.strict,1);assert.equal(d.leadStudy.samples,1);
+  assert.equal(d.analysis.ready,false);assert.deepEqual(S.journal,[]);assert.equal(d.settings.minTarget,30);
+  assert.equal(await fs.readFile(join(dir,'lead-study-v1.jsonl'),'utf8'),saved);
+ }finally{
+  if(S){S.tickPublisher.cancel();S.server.close()}
+  Date.now=oldNow;console.info=info;globalThis.fetch=priorFetch;
+  for(const k of Object.keys(process.env))if(!Object.hasOwn(original,k))delete process.env[k];
+  Object.assign(process.env,original);
+  await fs.rm(tmp,{recursive:true,force:true});
+ }
 });

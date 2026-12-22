@@ -30,7 +30,7 @@ function client(){
  return {controls,send,timer:timers[0]};
 }
 const n=Date.UTC(2026,11,21,15,30);
-const data={serverTime:n,version:'6.0.2',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
+const data={serverTime:n,version:'6.0.3',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
 const tick=(mid,spread=.007,delta=0)=>({type:'tick',market:'open',feed:'connected',valid:false,analysisAt:n,contextValid:true,serverTime:n+delta,quote:{...data.quote,mid,bid:mid-spread/2,ask:mid+spread/2,time:n+delta,spread}});
 test('live mid moves past the buy band before the next snapshot, overlap updates on that tick',()=>{
  const {send,controls:c}=client();
@@ -55,4 +55,17 @@ test('day rolls at midnight in Japan, sampled checks and between-sample candidat
  assert.match(c.candidateCount.textContent,/買い 1回/);
  assert.match(c.diagnosticList.children[0].children[2].textContent,/最低目標だけで見送り 1回/);
  assert.match(c.diagnosticSummary.textContent,/全条件成立 0回/);
+});
+test('stale quote clears a neutral seven of twelve, recovery and comparison do not invent an order',()=>{
+ const {send,controls:c,timer}=client();
+ const checks=Array.from({length:12},(_,i)=>({id:i?'other'+i:'data',pass:i<7,label:'条件',detail:'検証'}));
+ const d={...data,analysis:{...data.analysis,state:'wait',signal:'様子見',checks},
+  diagnostics:{date:'2026-12-22',startedAt:n,samples:2,failures:{},ready:0,maxPassed:7,unavailable:0,preparation:0,compare603:{from:n,to:n,valid:1,counts:{strict:0,both:1}}}};
+ send({type:'snapshot',data:d});assert.equal(c.passed.textContent,'7 / 12');
+ assert.match(c.diagnosticList.children[0].children[0].textContent,/検証のみ/);
+ const stale=tick(161.721,.006,6000);stale.quote.time=n;
+ send(stale);timer();assert.equal(c.signal.textContent,'価格待ち');assert.equal(c.passed.textContent,'-- / --');
+ assert(c.planReady.hidden);assert.equal(c.buyZone.textContent,'---');
+ send({type:'snapshot',data:{...d,serverTime:n+7000,quote:{...data.quote,time:n+7000},analysis:{...d.analysis,updatedAt:n+7000}}});
+ assert.equal(c.signal.textContent,'様子見');assert.equal(c.passed.textContent,'7 / 12');assert(c.planReady.hidden);
 });

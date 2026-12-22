@@ -30,6 +30,7 @@ function currentAnalysis(){
  if(!connected)return {state:'blocked',signal:'接続待ち',ready:false,reasons:['通信接続が確認できないため、古い判断は表示しません。']};
  if(!displayFresh())return {state:'blocked',signal:'価格待ち',ready:false,reasons:['最新価格が取得できていません。']};
  if(now()-a.updatedAt>90000)return {state:'blocked',signal:'分析待ち',ready:false,reasons:['分析結果が古くなりました。再判定を待ってください。']};
+ if(!fresh())return {...a,state:'blocked',signal:'価格待ち',direction:'neutral',forecast:'neutral',ready:false,plan:null,previewPlan:null,zone:null,checks:[],reasons:['ライブ価格の更新待ちです。新しい価格で再判定します。']};
  if(a.ready&&!isReady(a)||a.state==='watch'&&(!fresh()||!watchValid||now()-contextAt>15000||latest.event?.level!=='none'))return {...a,state:'blocked',signal:'再判定待ち',ready:false,plan:null,zone:null,checks:(a.checks||[]).map(c=>c.id==='data'?{...c,pass:false,detail:'価格またはリスク条件の再確認待ち'}:c),reasons:['最新価格またはリスク条件が変化しました。分析を更新します。']};
  return a;
 }
@@ -91,9 +92,25 @@ const settingsKeys=['balance','available','limit','minTarget','maxTarget','maxSp
 function renderSettings(s){if(!s||settingsDirty)return;if(!loadedSettings||document.activeElement?.closest('#riskForm')===null){for(const k of settingsKeys)$(k).value=s[k]===undefined?'':k==='marginReserve'?Math.round(s[k]*100):s[k];loadedSettings=true}set('riskNote','許容損失 '+fmt(s.limit/s.balance*100,2)+'%（口座資金比）。LINE FXの最低1,000通貨・証拠金率4%を用いた参考上限です。実際の利用可能証拠金・価格を確認してください。')}
 async function loadJournal(revision){if(fetchingJournal)return;fetchingJournal=true;try{const d=await api('/api/journal');records=d.items||[];journalRevision=revision;const root=$('journal');root.replaceChildren();if(!records.length)root.append(el('div','empty','記録はまだありません'));for(const r of records.slice(0,100)){const item=el('div','record'),row=el('div','statusline');row.append(el('b','',r.signal||dir(r.side)),el('b',r.result==='勝ち'?'green':r.result==='負け'?'red':'amber',r.result));item.append(row,el('small','',time(r.time)+' / '+(r.version||'旧版')),el('p','','Entry '+fmt(r.entry)+' | SL '+fmt(r.stopLoss)+' | TP '+fmt(r.takeProfit1)),el('small','',r.resultReason||r.reason||''));root.append(item)}}catch(e){toast(e.message)}finally{fetchingJournal=false}}
 const diagnosticLabels={data:'価格・確定足',trend:'3つの時間足の方向',ema:'EMA方向',score:'同方向点数不足・反対点あり',reversal:'レンジ・反転・急変動・突破待ち',event:'経済指標',news:'ニュース',spread:'スプレッド',location:'追い買い・追い売り',trigger:'押し目・戻り',reward:'目標値幅・RR',risk:'資金・許容損失'};
+function renderComparison(root,s,history=false){
+ if(!s?.valid||!s.counts)return;
+ const box=el('div','notice');
+ box.append(el('b','',history?'保存データでの試算':'判定条件の比較（検証のみ）'),
+  el('p','',time(s.from)+'〜'+time(s.to)+' ／ 有効な観測 '+s.valid+'回。3つの時間足が一致 '+(s.aligned||0)+'回。'));
+ const labels={strict:'現行の厳格条件',lower:'最低目標を10pipsに変更',two:'10pips＋1時間足の横ばいを許容',wallsOnly:'現行目標＋突破済みの支持・抵抗を除外',levels:'10pips＋突破済みの支持・抵抗を除外',both:'10pips＋横ばい許容＋突破済みを除外'};
+ for(const [key,label] of Object.entries(labels)){
+  const row=el('div','statusline');
+  row.append(el('span','',label),el('b','',(s.counts[key]??0)+'件'));box.append(row);
+ }
+ box.append(el('p','', '方向の監視のみ '+(s.counts.directionOnly||0)+'件。3つの時間足、スコア、安全条件が揃った段階で、押し目の反応や利幅は未確認です。'));
+ box.append(el('p','muted','同じ15分足・同方向は1件。売買案はRR1.3以上、反対側0点が必須です。通知・注文目安・検証成績には反映しません。'));
+ if(history)box.append(el('small','muted','起動時に保存価格と確定足から再計算。経済指標、ニュース、配信状態は対象外。'));
+ else box.append(el('small','muted','30秒ごとの観測で比較。速報の売買候補数とは集計間隔が異なります。'));
+ root.append(box);
+}
 function renderDiagnostics(d,history=[]){const root=$('diagnosticList'),select=$('diagnosticDay');if(!root||!select)return;const date=new Date(now()+9*3600000).toISOString().slice(0,10),prev=autoDay?date:select.value||date,days=[...new Set([date,...history.map(x=>x.date)])];if([...select.options].map(x=>x.value).join()!==days.join()){select.replaceChildren();for(const day of days){const option=el('option','',day+(day===date?'（今日）':''));option.value=day;select.append(option)}select.value=days.includes(prev)?prev:date}const chosen=select.value||date;d=history.find(x=>x.date===chosen)||(d?.date===chosen?d:null);root.replaceChildren();
  const cc=d?.candidates602,st=d?.strict602;
- set('candidateCount',st?'v6.0.2 集計開始 '+time(st.since)+' ／ 候補 買い '+(cc?.buy||0)+'回・売り '+(cc?.sell||0)+'回（同じ方向は15分足ごとに1回）':'');
+ set('candidateCount',st?'集計開始 '+time(st.since)+' ／ 候補 買い '+(cc?.buy||0)+'回・売り '+(cc?.sell||0)+'回（同じ方向は15分足ごとに1回）':'');
  if(st){
   const info=el('div','notice');
   info.append(el('b','', '厳格モードの内訳'),el('p','', '有効な価格・確定足 '+st.valid+'回のうち、3つの時間足が一致 '+st.aligned+'回。あと1条件 '+st.onlyOne+'回。'),
@@ -102,6 +119,8 @@ function renderDiagnostics(d,history=[]){const root=$('diagnosticList'),select=$
    el('small','muted','内訳は上記の集計開始以降の30秒ごとの観測。理由は重複します。'));
   root.append(info);
  }
+ renderComparison(root,d?.compare603);
+ if(chosen===date)renderComparison(root,latest?.monitor?.ruleReplay,true);
  if(!d?.samples){set('diagnosticSummary',chosen+' の集計データはまだありません');set('diagnosticNote','30秒につき1回の観測。取引件数・勝率ではありません。');return}set('diagnosticSummary',d.date+'（'+time(d.startedAt)+'から） / '+d.samples+'回観測・観測時に全条件成立 '+d.ready+'回・最高 '+d.maxPassed+'/12');for(const [id,n] of Object.entries(d.failures||{}).sort((a,b)=>b[1]-a[1])){const r=el('div','statusline');r.append(el('span','',diagnosticLabels[id]||id),el('b','',n+'回（'+Math.round(n/d.samples*100)+'%）'));root.append(r)}if(!Object.keys(d.failures||{}).length)root.append(el('p','muted','未成立条件は記録されていません'));set('diagnosticNote','データ未取得 '+d.unavailable+'回・準備段階 '+d.preparation+'回。30秒につき1回の観測、複数条件の重複あり。取引件数・勝率ではありません。')}
 function renderLeadStudy(d){
  const root=$('leadStudyResults');if(!root)return;
@@ -135,7 +154,7 @@ function renderLeadStudy(d){
   root.append(el('p','muted','1pip以上の上昇・下落を集計。反転は直前30秒の1pip以上の動きと逆方向の場合。売買判定・勝率ではありません。旧観測は重複の集計外。'));
  }
 }
-function renderAll(){if(!latest)return;if(latest.version)set('version','v'+latest.version);renderQuote();const a=currentAnalysis();renderDecision(a);renderTechnical(a);renderEvent();renderNews(latest);renderPosition(latestPosition);renderStats(latest);renderDiagnostics(latest.diagnostics,latest.diagnosticHistory||[]);renderLeadStudy(latest.leadStudy);renderSettings(latest.settings);const m=latest.monitor||{};set('monitor','サーバー監視：'+(m.freshAnalysis?'分析更新中':'確認中')+' / 分析 '+(m.analysis??0)+'回 / API '+(m.requests??0)+'回 / 分析エラー '+(m.errors??0)+'回 / 検証取得エラー '+(m.studyErrors??0)+'回 / 通知エラー '+(m.pushErrors??0)+'回'+(m.settingsFault?' / '+m.settingsFault:'')+(m.lastError?' / 最終エラー：'+m.lastError:''));if(journalRevision!==latest.journalRevision)void loadJournal(latest.journalRevision)}
+function renderAll(){if(!latest)return;if(latest.version)set('version','v'+latest.version);renderQuote();const a=currentAnalysis();renderDecision(a);renderTechnical(a);renderEvent();renderNews(latest);renderPosition(latestPosition);renderStats(latest);renderDiagnostics(latest.diagnostics,latest.diagnosticHistory||[]);renderLeadStudy(latest.leadStudy);renderSettings(latest.settings);const m=latest.monitor||{};set('monitor','サーバー監視：'+(m.freshAnalysis?'分析更新中':'確認中')+' / 分析 '+(m.analysis??0)+'回 / API '+(m.requests??0)+'回 / 分析エラー '+(m.errors??0)+'回 / 検証取得エラー '+(m.studyErrors??0)+'回 / 通知エラー '+(m.pushErrors??0)+'回'+(Object.keys(m.errorTypes||{}).length?'（'+Object.entries(m.errorTypes).map(([k,v])=>k+' '+v+'回').join('、')+'）':'')+(m.storageErrors?' / 保存エラー '+m.storageErrors+'回':'')+(m.comparisonErrors?' / 比較エラー '+m.comparisonErrors+'回':'')+(m.settingsFault?' / '+m.settingsFault:'')+(m.lastError?' / 最終エラー：'+m.lastError:''));if(journalRevision!==latest.journalRevision)void loadJournal(latest.journalRevision)}
 function applySnapshot(d){latest=d;liveQuote=d.quote;latestPosition=d.position;syncClock(d.serverTime);packetAt=Date.now();tickValid=!!d.analysis?.ready;watchValid=d.analysis?.state==='watch';contextAt=d.analysis?.updatedAt||0;contextValid=!!d.analysis?.marketWatch?.zones;renderAll()}
 function connect(){
  if(loggingOut)return;clearTimeout(reconnectTimer);if(ws&&[WebSocket.CONNECTING,WebSocket.OPEN].includes(ws.readyState))return;

@@ -60,7 +60,7 @@ export class LeadStudy{
   this.sharedEMA=0;this.sourceKnown=0;this.errors=0;this.zoneStudy=zoneCounts();this.zoneDaily={};this.zoneResults=Object.fromEntries(Object.keys(HORIZONS).map(h=>[h,Object.fromEntries(['inside','overlapOutside','disjoint'].map(k=>[k,zoneOutcome()]))]));
   this.results=Object.fromEntries(Object.keys(HORIZONS).map(h=>[h,Object.fromEntries(MODELS.map(m=>[m,counts()]))]));
  }
- static async open(dir){
+ static async open(dir,onLoad=null){
   const s=new LeadStudy(dir);
   try{
    const stat=await fs.stat(s.file);s.bytes=stat.size;
@@ -69,7 +69,7 @@ export class LeadStudy{
    for await(const line of lines){
     if(!line.trim())continue;
     let row;try{row=JSON.parse(line)}catch{continue}
-    if(validRow(row)&&row.slot>s.lastSlot&&s.rows<MAX_ROWS)s.ingest(row);
+    if(validRow(row)&&row.slot>s.lastSlot&&s.rows<MAX_ROWS){s.ingest(row);onLoad?.(row)}
    }
    if(s.rows===0&&stat.size>0)throw Error('保存済み検証データを読み取れません');
   }catch(e){if(e.code!=='ENOENT'){s.state='storage-error';s.lastError='保存データの読み込み失敗';console.error('Lead study storage:',e.message)}}

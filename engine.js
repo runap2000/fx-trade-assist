@@ -1,5 +1,6 @@
+import {verifiedPause} from './session-gaps.js';
 /** Pure, deterministic market analysis; no API or order execution. All prices JPY. */
-export const VERSION='6.0.2';
+export const VERSION='6.0.3';
 export const PIP=.01;
 export const TF={'5m':300000,'15m':900000,'1h':3600000};
 export const DEFAULTS={balance:50000,available:50000,limit:500,minTarget:30,maxTarget:50,maxSpread:.03,slippage:.01,marginReserve:.5};
@@ -35,7 +36,7 @@ export function barsCurrent(bars,now=Date.now(),grace=60000){
   return Number.isFinite(last)&&last+interval<=now&&now-last<2*interval+grace;
  });
 }
-export function cleanBars(input,interval,now=Date.now()){
+export function cleanBars(input,interval,now=Date.now(),closures=[]){
  if(!Array.isArray(input))throw Error('ローソク足データ形式が不正');
  const map=new Map();
  for(const b of input){
@@ -53,6 +54,9 @@ export function cleanBars(input,interval,now=Date.now()){
  for(let i=bars.length-1;i>0;i--){
   const from=bars[i-1].time,to=bars[i].time;
   if(to-from===interval||scheduledGap(from,to,interval))continue;
+  if(verifiedPause(closures,from,to,interval)&&!input.some(row=>{
+   const time=timestamp(row?.openTime??row?.timestamp);return time>from&&time<to;
+  }))continue;
   if(bars.length-i<60)throw Error('直近ローソク足に欠落または時刻ずれ');
   return bars.slice(i);
  }
@@ -187,6 +191,8 @@ export function analyzeMarket({bars,quote,settings=DEFAULTS,event,news={known:fa
  const reversal=direction==='buy'&&((last.close<prev.close&&st.k<st.d)||r7>75||struct.direction==='sell')?'売り方向への警戒':direction==='sell'&&((last.close>prev.close&&st.k>st.d)||r7<25||struct.direction==='buy')?'買い方向への警戒':'変化なし';
  const aligned=direction==='buy'?tfBuy:direction==='sell'?tfSell:0;
  const location=direction==='buy'?q.mid>=e.e20&&q.mid-e.e20<=a*1.2:direction==='sell'?q.mid<=e.e20&&e.e20-q.mid<=a*1.2:false;
+ const distanceAtr=(q.mid-e.e20)/a;
+ const atrLabel=distanceAtr===0?'0':Math.abs(distanceAtr)<.0005?(distanceAtr<0?'−0.0005超〜0未満':'0超〜0.0005未満'):String(round(distanceAtr,3));
  const trigger=direction==='buy'?last.close>last.open&&st.k>st.d&&(last.low<=e.e20+a*.55||fib.confirmed&&fib.direction==='buy'):direction==='sell'?last.close<last.open&&st.k<st.d&&(last.high>=e.e20-a*.55||fib.confirmed&&fib.direction==='sell'):false;
  const hourAtr=atr(bars['1h']);
  const plan=direction==='neutral'?null:tradePlan(direction,q,a,struct,settings,{hourAtr,hourStructure:structure(bars['1h'],q.mid,hourAtr),aligned:side!=='neutral'});
@@ -199,9 +205,9 @@ export function analyzeMarket({bars,quote,settings=DEFAULTS,event,news={known:fa
  {id:'event',label:'経済指標を回避',pass:event?.level==='none',detail:event?.label??'未確認'},
  {id:'news',label:'重大な逆方向ニュースなし',pass:newsAllowsDirection(news,direction),detail:news.known?'見出し参考評価 '+round(news.score,2):'ニュース取得未確認'},
  {id:'spread',label:'スプレッド上限内',pass:finite(q.spread)&&q.spread>=0&&q.spread<=settings.maxSpread+1e-10,detail:round(q.spread)+'円 / 上限 '+settings.maxSpread+'円'},
- {id:'location',label:'追い買い・追い売り回避',pass:location,detail:'現在 '+round((q.mid-e.e20)/a,2)+' ATR（買い 0〜1.2、売り −1.2〜0）'},
+ {id:'location',label:'追い買い・追い売り回避',pass:location,detail:direction==='neutral'?'参考方向なし':'現在 '+atrLabel+' ATR（買い 0〜1.2、売り −1.2〜0）'},
  {id:'trigger',label:'押し目・戻りの反応',pass:trigger,detail:'確定足の反発・反落とストキャス方向'},
- {id:'reward',label:'目標値幅とRRを確保',pass:!!plan?.checks.rr&&!!plan?.checks.target,detail:plan?plan.pips+'pips / RR 1:'+plan.rr+(!plan.checks.rr?'・RR不足':'')+'（必要 '+settings.minTarget+'pips・1:1.3以上） / 制約：'+plan.bottleneck+' / '+plan.horizon+' ATR上限 '+plan.atrCapPips+'pips':'計算保留'},
+ {id:'reward',label:'目標値幅とRRを確保',pass:!!plan?.checks.rr&&!!plan?.checks.target,detail:plan?plan.pips+'pips / '+(plan.rr>0?'RR 1:'+plan.rr+(!plan.checks.rr?'・RR不足':''):'コスト差引後の利幅なし・RR未達')+'（必要 '+settings.minTarget+'pips・1:1.3以上） / 制約：'+plan.bottleneck+' / '+plan.horizon+' ATR上限 '+plan.atrCapPips+'pips':'計算保留'},
  {id:'risk',label:'資金・許容損失内',pass:!!plan?.checks.quantity,detail:plan?plan.quantity.units+'通貨（参考上限）':'計算保留'}
  ];
  // Never show a preparation recommendation through a safety failure. All entry gates must pass.
