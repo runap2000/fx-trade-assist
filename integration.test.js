@@ -27,13 +27,22 @@ const msg=[], warn=console.warn, log=console.log,err=console.error;
 let S;
 try{
 await fs.mkdir(dir);
-for(const file of ['engine.js','market-watch.js','diagnostics.js','quote-flow.js','lead-study.js','session-gaps.js','comparison.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+for(const file of ['engine.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','session-gaps.js','comparison.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
 await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
 Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-local-fixture'});
 let serverCode=await fs.readFile(join(root,'server.js'),'utf8');
 const n=serverCode.indexOf('server.listen(PORT');assert(n>0);
 serverCode=serverCode.slice(0,n).replace('async function push(kind,title,body,only=null){','async function push(kind,title,body,only=null){ captures.push({kind,title,body});')+`
 export const captures=[];
+export function injectZonePush(m){
+ const sent=[];
+ const item=(path,zone)=>({subscription:{endpoint:'https://fcm.googleapis.com/'+path},preferences:{zone}});
+ subscriptions=[item('off',false),item('legacy',undefined),item('on',true)];
+ pushReady=true;zoneMap=m;zones.previous=null;
+ const original=webpush.sendNotification;
+ webpush.sendNotification=async(sub,payload,opts)=>sent.push([sub.endpoint,JSON.parse(payload),opts.TTL]);
+ return {sent,reset(){webpush.sendNotification=original;pushReady=false;subscriptions=[]},flush(){return Promise.all([...pendingWrites.values()])}};
+}
 export function setup(d){
 state=d.a; quote=d.q; barCache=d.bars; barFetched=d.barFetched??Date.now(); market="open";feed="connected";lastStreamAt=restQuoteAt=Date.now();referenceQuote=d.ref??null;calendar={events:d.events||[],updatedAt:Date.now(),error:null};news={items:[],updatedAt:Date.now(),score:0,error:null};if(d.pos)position=d.pos;if(d.journal)journal=d.journal;
 }
@@ -103,10 +112,14 @@ await t.test('stale wait is cleared on the server, fresh same-price tick re-eval
  const a=analyzeMarket({...f,bars:sideways,quote:safe});assert(!a.ready);
  setup(a,safe,{bars:sideways,pos:{side:'none'},journal:[]});
  clock=now+6000;
+ assert.equal(S.snapshot().insight,null);
  assert.equal(S.snapshot().analysis.signal,'価格待ち');assert.deepEqual(S.snapshot().analysis.checks,[]);
  const before=S.readBack().metrics.analysis;
  S.acceptStreamQuote({...safe,time:clock});S.broadcastTick();
  assert(S.readBack().metrics.analysis>before);
+ const intro=S.snapshot().insight;assert(intro);assert.equal(intro.start,base);
+ assert(intro.support.length+intro.resistance.length>0);
+ assert.equal(S.snapshot().zoneStudy.n,0);
  assert.equal(S.snapshot().analysis.checks.length,12);assert.equal(S.snapshot().analysis.ready,false);
  assert.equal(S.readBack().journal.length,0);assert(S.snapshot().diagnostics.compare603.valid>0);
  clock=now;
@@ -123,6 +136,24 @@ await t.test('failed price reference recovers with live tick and fallback withou
  S.acceptStreamQuote({...v,time:clock});S.broadcastTick();
  assert.equal(S.snapshot().analysis.checks.length,12);assert.equal(S.snapshot().monitor.lastError,'');
  assert(!S.readBack().journal.length);clock=now;
+});
+await t.test('a real stream callback routes opt-in approach to just one mock and persists touches separately',async()=>{
+ const v=q(160.836,160.861),a=at(v);
+ setup(a,v,{pos:{side:'none'},journal:[]});
+ const m={start:base,atr:.06,near:.01,support:[{low:160.76,high:160.78,sources:['15分EMA20']}],resistance:[]};
+ const mock=S.injectZonePush(m);
+ try{
+  for(const bid of [160.821,160.785,160.768]){
+   clock+=1000;S.acceptStreamQuote(q(bid,+(bid+.006).toFixed(3),clock));
+  }
+  assert.equal(mock.sent.length,1);const [endpoint,payload,ttl]=mock.sent[0];
+  assert.equal(endpoint,'https://fcm.googleapis.com/on');assert.equal(payload.kind,'zone');
+  assert.match(payload.body,/160.760〜160.780/);assert.equal(ttl,15);
+  assert.equal(S.snapshot().zoneStudy.active,1);assert.equal(S.readBack().journal.length,0);
+  assert.equal(S.snapshot().analysis.plan,null);await mock.flush();
+  const saved=JSON.parse(await fs.readFile(join(dir,'zone-study-v1.json'),'utf8'));
+  assert.equal(saved.active.length,1);assert.equal(saved.active[0].low,160.76);
+ }finally{mock.reset();clock=now}
 });
 await t.test('cold restart retains recent releases missing from upcoming events',async()=>{
  const e={id:'release',time:now-240000};
@@ -197,7 +228,7 @@ test('cold startup replays saved observations with only the usual quote and cand
  let S;
  try{
   await fs.mkdir(dir);
-  for(const file of ['engine.js','market-watch.js','diagnostics.js','quote-flow.js','lead-study.js','comparison.js','session-gaps.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+  for(const file of ['engine.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','comparison.js','session-gaps.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
   await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
   Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-compare-fixture'});
   const src=await fs.readFile(join(root,'server.js'),'utf8');
@@ -224,4 +255,48 @@ test('cold startup replays saved observations with only the usual quote and cand
   Object.assign(process.env,original);
   await fs.rm(tmp,{recursive:true,force:true});
  }
+});
+
+const {DirectionReview}=await mod('comparison.js');
+test('15-minute data separate agreement from stricter directions, without mutating the candidate',()=>{
+ const a=structuredClone(A);a.ready=false;a.plan=null;
+ for(const key of ['trigger','location','reward'])checks(a,key).pass=false;
+ const saved=structuredClone(a),s=new DirectionReview();
+ s.capture(a,now);s.capture(a,now+1000);assert.equal(s.rows.length,2);
+ assert.deepEqual(a,saved);
+ const due=now+900000;
+ const atTime=(time,change)=>({time,mid:a.quote.mid+change});
+ s.advance(atTime(due-1,.08),due);
+ assert.equal(s.summary().aligned.pending,1);
+ const restored=new DirectionReview(JSON.parse(JSON.stringify(s.rows)));
+ restored.advance(atTime(due,.02),due+1);restored.advance(atTime(due+10,-.1),due+10);
+ for(const x of [restored.summary().aligned,restored.summary().selected]){
+  assert.equal(x.n,1);assert.equal(x.same,1);assert.equal(x.latest.pips,2);assert.equal(x.pending,0)
+ }
+ assert(!new DirectionReview(restored.rows).error);
+});
+test('no synthetic wins on missing end quotes and no selected sample during event risk',()=>{
+ const a=structuredClone(A);checks(a,'event').pass=false;
+ const s=new DirectionReview();s.capture(a,now);assert.equal(s.rows.length,1);
+ assert.equal(s.summary().selected.pending,0);
+ s.advance({time:now+901000,mid:a.quote.mid+.06},now+910000);assert.equal(s.summary().aligned.pending,1);
+ s.advance(null,now+960001);assert.equal(s.summary().aligned.missed,1);assert.equal(s.summary().aligned.n,0);
+ for(const key of ['trend','spread','data']){
+  const b=structuredClone(a),r=new DirectionReview();checks(b,key).pass=false;r.capture(b,now);assert.equal(r.rows.length,0);
+ }
+ assert.equal(new DirectionReview([null]).error,true);
+});
+test('downside forecast signs, neutral count and adverse movement are scored consistently',()=>{
+ for(const [dy,status] of [[-.02,'same'],[.019,'flat'],[.02,'opposite']]){
+  const s=new DirectionReview(),a={...A,bias:'sell'};s.capture(a,now);
+  s.advance({time:now+905000,mid:a.quote.mid+dy},now+905000);
+  const x=s.summary().selected;assert.equal(x[status],1);assert.equal(x.n,1);
+ }
+});
+test('a saved 15m outcome uses only quotes at or after its deadline, even if newer OHLC is unavailable',async()=>{
+ const raw=Object.fromEntries(Object.entries(f.bars).map(([tf,b])=>[tf,b.map(x=>({...x,openTime:x.time}))]));
+ const row=(ms,move)=>({t:now+ms,q:[f.quote.mid+move,now+ms,'fixture',f.quote.bid+move,f.quote.ask+move]});
+ const replay=await replayRules(raw,[row(0,0),row(899000,.1),row(902000,-.04),row(932000,.07)],DEFAULTS);
+ assert.equal(replay.directionReview.aligned.n,1);assert.equal(replay.directionReview.selected.opposite,1);
+ assert.equal(replay.directionReview.selected.latest.pips,-4);assert.equal(replay.counts.directionOnly,1);
 });

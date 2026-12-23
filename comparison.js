@@ -1,6 +1,64 @@
 // Read-only rule comparison. This module cannot post orders, push alerts or add to the journal.
 import {TF,atr,pivots,tradePlan,validQuote,cleanBars,barsCurrent,analyzeMarket,weekendClosed} from './engine.js';
 
+// A forecast of midpoint direction only. Never creates a TP/SL trade.
+// These are the same direction-only conditions as in the existing comparison.
+export function directionOnly(a){
+ const flags=Object.fromEntries((a.checks||[]).map(c=>[c.id,c.pass]));
+ return ['data','trend','ema','score','reversal','event','news','spread','risk'].every(k=>flags[k]===true);
+}
+const horizon=TF['15m'],tolerance=60000;
+const usable=(q,t)=>q&&Number.isFinite(q.mid)&&q.mid>0&&Number.isSafeInteger(q.time)&&q.time<=t&&t-q.time<=5000;
+const validItem=r=>r&&['buy','sell'].includes(r.side)&&['aligned','selected'].includes(r.rule)&&
+ Number.isSafeInteger(r.t)&&r.t>0&&typeof r.bar==='string'&&Number.isFinite(r.price)&&r.price>0&&
+ (r.result==='pending'||r.result==='missed'||['same','opposite','flat'].includes(r.result)&&Number.isFinite(r.pips)&&Number.isSafeInteger(r.end)&&r.end>=r.t+horizon&&r.end<=r.t+horizon+tolerance);
+
+export class DirectionReview {
+ constructor(rows=[]){
+  this.error=!Array.isArray(rows)||!rows.every(validItem);
+  this.rows=this.error?[]:rows.slice(0,500);
+  this.pending=this.rows.filter(x=>x.result==='pending');
+  this.changed=false;
+ }
+ capture(a,t){
+  if(this.error||!a?.barKey||!usable(a.quote,t)||!['buy','sell'].includes(a.bias))return;
+  const pass=id=>a.checks?.some(c=>c.id===id&&c.pass);
+  if(!pass('data')||!pass('trend')||!pass('spread'))return;
+  const bar=String(a.barKey),side=a.bias;
+  for(const rule of directionOnly(a)?['aligned','selected']:['aligned']){
+   if(this.rows.some(x=>x.bar===bar&&x.rule===rule&&x.side===side))continue;
+   const item={t,bar,side,rule,price:a.quote.mid,result:'pending'};
+   this.rows.unshift(item);this.pending.push(item);this.rows.length=Math.min(500,this.rows.length);
+   this.changed=true;
+  }
+ }
+ advance(q,t,interrupted=false){
+  if(!this.pending.length)return;
+  this.pending=this.pending.filter(x=>{
+   const due=x.t+horizon;
+   if(interrupted||t>due+tolerance){x.result='missed';this.changed=true;return false}
+   if(t<due||!usable(q,t)||q.time<due)return true;
+   const move=Math.round((q.mid-x.price)*(x.side==='buy'?1:-1)*10000)/100;
+   x.end=q.time;x.pips=move;
+   x.result=Math.abs(move)<2?'flat':move>0?'same':'opposite';
+   this.changed=true;return false;
+  });
+ }
+ summary(){
+  const out={error:this.error};
+  for(const rule of ['aligned','selected']){
+   const rows=this.rows.filter(x=>x.rule===rule),result={same:0,opposite:0,flat:0,missed:0,pending:0};
+   for(const row of rows)result[row.result]++;
+   result.n=result.same+result.opposite+result.flat;
+   result.from=rows.at(-1)?.t??null;
+   const last=rows.find(x=>x.end);
+   if(last)result.latest={t:last.t,end:last.end,side:last.side,pips:last.pips};
+   out[rule]=result;
+  }
+  return out;
+ }
+}
+
 export function remainingLevels(bars,mid,range){
  const buffer=Math.max(range*.08,.003),resistances=[],supports=[];
  for(const {type,i,value} of pivots(bars)){
@@ -64,7 +122,7 @@ export function addComparison(summary,a,bars,settings){
  }
  if(a.checks.every(c=>c.id==='reward'||c.pass))summary.exceptReward=(summary.exceptReward||0)+1;
  // Observational only: a direction in all three frames with the score and safety checks.
- results.directionOnly=a.checks.every(c=>['reward','location','trigger'].includes(c.id)||c.pass);
+ results.directionOnly=directionOnly(a);
  for(const [name,pass] of Object.entries(results)){
   const key=name+'_'+a.bias;
   if(pass&&last[key]!==a.barKey){details[name]=(details[name]||0)+1;last[key]=a.barKey}
@@ -76,6 +134,7 @@ export function addComparison(summary,a,bars,settings){
 // Deliberately never returns an analysis or a trade.
 export async function replayRules(raw,rows,settings,closures=[]){
  const out={total:rows.length,valid:0,skipQuote:0,skipBars:0,skipAnalysis:0,aligned:0,rr:0,exceptReward:0};
+ const review=new DirectionReview();
  let slot=-1,bars=null,lastTime=0;
  for(const [i,{t,q}] of rows.entries()){
   if(i%16===0)await new Promise(resolve=>setImmediate(resolve));
@@ -85,6 +144,8 @@ export async function replayRules(raw,rows,settings,closures=[]){
   lastTime=t;
   const quote=validQuote({bid:q[3],ask:q[4],mid:q[0],timestamp:q[1]},t,{maxAge:5000});
   if(!quote){out.skipQuote++;continue}
+  // Settle at the first timely price, independently of whether a later bar qualifies.
+  if(quote.spread<=settings.maxSpread)review.advance(quote,t);
   const k=Math.floor(t/TF['5m']);
   if(k!==slot){
    slot=k;
@@ -95,8 +156,11 @@ export async function replayRules(raw,rows,settings,closures=[]){
   try{
    const a=analyzeMarket({bars,quote,settings,now:t,event:{level:'none'},news:{known:true,score:0}});
    addComparison(out,a,bars,settings);
+   review.capture(a,t);
   }catch{out.skipAnalysis++}
  }
+ review.advance(null,rows.at(-1)?.t||0);
+ out.directionReview=review.summary();
  delete out.last;
  return out;
 }

@@ -19,7 +19,7 @@ function client(){
  let socket;
  class Socket {constructor(){socket=this;this.readyState=1}static OPEN=1;static CONNECTING=0;close(){}}
  const ctx=vm.createContext({
-  URL,Date,Notification:{},devicePixelRatio:2,window:{innerWidth:393,addEventListener(){}},navigator:{},
+  URL,Date,AbortController,Notification:{},devicePixelRatio:2,window:{innerWidth:393,addEventListener(){}},navigator:{},
   document:{getElementById:id=>controls[id],createElement:tag=>new Element(tag),addEventListener(){}},
   location:{protocol:'http:',host:'localhost'},localStorage:{getItem:()=>null},WebSocket:Socket,
   setTimeout(){},clearTimeout(){},setInterval:f=>timers.push(f),console:{warn:(...args)=>warnings.push(args)},
@@ -27,10 +27,10 @@ function client(){
  });
  vm.runInContext(script.replace(/initial\(\);\s*$/,'connect()'),ctx);
  socket.onopen();const send=msg=>{socket.onmessage({data:JSON.stringify(msg)});assert.deepEqual(warnings,[])};
- return {controls,send,timer:timers[0]};
+ return {controls,send,timer:timers[0],ctx,active:()=>socket};
 }
 const n=Date.UTC(2026,11,21,15,30);
-const data={serverTime:n,version:'6.0.3',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
+const data={serverTime:n,version:'6.1.0',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
 const tick=(mid,spread=.007,delta=0)=>({type:'tick',market:'open',feed:'connected',valid:false,analysisAt:n,contextValid:true,serverTime:n+delta,quote:{...data.quote,mid,bid:mid-spread/2,ask:mid+spread/2,time:n+delta,spread}});
 test('live mid moves past the buy band before the next snapshot, overlap updates on that tick',()=>{
  const {send,controls:c}=client();
@@ -68,4 +68,66 @@ test('stale quote clears a neutral seven of twelve, recovery and comparison do n
  assert(c.planReady.hidden);assert.equal(c.buyZone.textContent,'---');
  send({type:'snapshot',data:{...d,serverTime:n+7000,quote:{...data.quote,time:n+7000},analysis:{...d.analysis,updatedAt:n+7000}}});
  assert.equal(c.signal.textContent,'様子見');assert.equal(c.passed.textContent,'7 / 12');assert(c.planReady.hidden);
+});
+const scenario={
+ ...data,analysis:{...data.analysis,trend:{'15m':{direction:'buy'},'1h':{direction:'buy'}}},
+ insight:{start:n,atr:.06,anchor:161.751,near:.012,
+  support:[{low:161.68,high:161.70,sources:['15分EMA20']},{low:161.63,high:161.65,sources:['5分足の押し安値']}],
+  resistance:[{low:161.79,high:161.81,sources:['1時間EMA50']}]},
+ zoneStudy:{n:2,hits:1,active:1,excluded:3}
+};
+test('live commentary reverses on tick without changing the strict signal or rendering an order',()=>{
+ const {send,controls:c}=client();send({type:'snapshot',data:scenario});
+ assert.equal(c.insightLive.hidden,false);assert.equal(c.insightStatus.textContent,'下落中');
+ assert.match(c.insightKind.textContent,/押し目/);assert.match(c.insightRange.textContent,/161.680〜161.700/);
+ assert.match(c.insightChange.textContent,/161.680.*161.630/);assert.match(c.insightSource.textContent,/EMA20/);
+ assert.match(c.reactionSummary.textContent,/反応あり 1 \/ 2件/);assert.match(c.reactionSummary.textContent,/集計外 3件/);
+ send(tick(161.69));assert.equal(c.insightDistance.textContent,'帯の中');
+ send(tick(161.67));assert.equal(c.insightDistance.textContent,'下抜け中');
+ send(tick(161.782));assert.match(c.insightRange.textContent,/161.790〜161.810/);
+ assert.match(c.insightReading.textContent,/陰線/);assert.equal(c.signal.textContent,'新規見送り');
+});
+test('stale, reference, wide spread, closed market or next M5 clear all live commentary',()=>{
+ const {send,controls:c}=client();
+ const hidden=()=>{assert.equal(c.insightLive.hidden,true);assert.equal(c.insightRange.textContent,'');assert.equal(c.insightLevels.children.length,0)};
+ for(const change of [{market:'closed'},{quote:{...scenario.quote,source:'reference'}},{quote:{...scenario.quote,time:n-6000}},{insight:{...scenario.insight,start:n-300000}},{insight:null}]){
+  send({type:'snapshot',data:scenario});assert.equal(c.insightLive.hidden,false);
+  send({type:'snapshot',data:{...scenario,...change}});hidden();
+ }
+ send({type:'snapshot',data:scenario});send(tick(161.692,.05));hidden();
+ send(tick(161.692));assert.equal(c.insightLive.hidden,false);
+ send({...tick(161.695,.007,300000),analysisAt:n+300000});hidden();
+});
+test('empty levels, opposing bands and prior candle reactions are explained without a directional promise',()=>{
+ const {send,controls:c}=client(),inf=scenario.insight;
+ send({type:'snapshot',data:{...scenario,insight:{...inf,support:[]}}});assert(c.insightFocus.hidden);assert.match(c.insightReading.textContent,/見当たりません/);
+ send({type:'snapshot',data:{...scenario,insight:{...inf,support:[{...inf.support[0],mixed:true}],events:[{...inf.support[0],side:'support',kind:'back'}]}}});
+ assert.match(c.insightKind.textContent,/重なる/);assert.match(c.insightCaution.textContent,/反発して/);assert(!c.insightFocus.hidden);
+});
+const sampleStats={...data,stats:{total:0,closed:0,wins:0,losses:0,pending:0,excluded:0,winRate:null},diagnostics:{date:'2026-12-23',samples:2231,maxPassed:10,strict602:{valid:1122,planned:1100,target:1100,rr:1100}}};
+test('strict zeros show the actual constraint while direction hits never become trade wins',()=>{
+ const {send,controls:c}=client(),one={n:4,same:2,flat:1,opposite:1,pending:1,missed:1};
+ send({type:'snapshot',data:{...sampleStats,directionReview:{aligned:one},monitor:{ruleReplay:{valid:1,directionReview:{selected:one}}}}});
+ assert.match(c.strictProgress.textContent,/1100回.*最低目標に届いたのは 0回/);
+ assert.match(c.strictState.textContent,/全条件の成立待ち/);
+ assert.equal(c.winRate.textContent,'--%');assert.equal(c.wins.textContent,0);
+ assert.equal(c.reviewLive.children[0].children[0].children[1].textContent,'50.0%');
+ assert.equal(c.reviewPast.children[0].children[0].children[1].textContent,'50.0%');
+});
+test('hanging connection is replaced; HTTP restores stats only and cannot overwrite a live packet',async()=>{
+ const {ctx,controls:c,active,timer}=client(),old=active();
+ ctx.fetch=async()=>({ok:true,json:async()=>sampleStats});
+ vm.runInContext('connectAt=Date.now()-11000;statsDue=0',ctx);
+ timer();await new Promise(r=>setImmediate(r));
+ assert.equal(vm.runInContext('connected',ctx),false);
+ assert.match(c.strictProgress.textContent,/1100回/);assert.equal(c.price.textContent,'---');assert.equal(c.signal.textContent,'接続待ち');
+ vm.runInContext('connect()',ctx);assert.notEqual(active(),old);
+ let release;
+ ctx.fetch=async()=>({ok:true,json:()=>new Promise(resolve=>{release=resolve})});
+ vm.runInContext('statsDue=0;void refreshSaved()',ctx);
+ await new Promise(r=>setImmediate(r));
+ active().onopen();active().onmessage({data:JSON.stringify({type:'snapshot',data:{...sampleStats,stats:{...sampleStats.stats,total:1,wins:1,closed:1,winRate:100}}})});
+ release(sampleStats);await new Promise(r=>setImmediate(r));
+ assert.equal(c.wins.textContent,1);assert.equal(c.price.textContent,'161.721');
+ old.onclose();assert(vm.runInContext('connected',ctx));
 });

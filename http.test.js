@@ -17,12 +17,26 @@ test('private dashboard HTTP integration, settings, position and notification fa
  assert.equal((await fetch(base+'/api/state')).status,401);
  assert.equal((await fetch(base+'/api/lead-study')).status,401);
  assert.equal((await fetch(base+'/server.js')).status,401);
+ assert.equal((await fetch(base+'/api/zone-history')).status,401);
  const login=await fetch(base+'/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'password=test-only-password-123',redirect:'manual'});
  assert.equal(login.status,303);const cookie=login.headers.get('set-cookie').split(';')[0];
  const get=route=>fetch(base+route,{headers:{cookie}});
  const post=(route,b)=>fetch(base+route,{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(b)});
  const ui=await get('/');assert.equal(ui.status,200);const html=await ui.text();assert.match(html,/市場の方向・反転監視/);assert.match(html,/id="zoneOverlap"/);assert.match(html,/id="overlapStudySummary"/);assert.equal((await get('/server.js')).status,404);
- let s=await(await get('/api/state')).json();assert.equal(s.version,'6.0.3');assert.equal(s.analysis.ready,false);assert.equal(s.leadStudy.samples,0);const lead=await(await get('/api/lead-study')).json();assert.equal(lead.symbols.length,10);assert.equal(lead.samples,0);assert.equal(lead.zoneStudy.samples,0);assert.equal(lead.zoneResults['1m'].inside.n,0);assert.equal(lead.results['1m']['USD-exJPY'].predicted,0);
+ let s=await(await get('/api/state')).json();assert.equal(s.version,'6.1.0');assert.equal(s.analysis.ready,false);assert.equal(s.leadStudy.samples,0);const lead=await(await get('/api/lead-study')).json();assert.equal(lead.symbols.length,10);assert.equal(lead.samples,0);assert.equal(lead.zoneStudy.samples,0);assert.equal(lead.zoneResults['1m'].inside.n,0);assert.equal(lead.results['1m']['USD-exJPY'].predicted,0);
+ assert.match(html,/チャッピーの見解/);assert.equal(s.insight,null);
+ const history=await(await get('/api/zone-history')).json();
+ assert.deepEqual(history.rows,[]);assert.equal(history.summary.n,0);
+ const toggle=async(endpoint,preferences)=>{
+  const result=await post('/api/subscribe',{subscription:{endpoint:'https://fcm.googleapis.com/'+endpoint,keys:{auth:'offline',p256dh:'offline'}},preferences});
+  assert.equal(result.status,201);return (await result.json()).zone;
+ };
+ assert.equal(await toggle('offline-one',{buy:true}),false);
+ assert.equal(await toggle('offline-one',{zone:true}),true);
+ assert.equal(await toggle('offline-two',{buy:true}),false);
+ assert.equal(await toggle('offline-one',{buy:true}),true);
+ assert.equal(await toggle('offline-one',{zone:false}),false);
+ assert.equal(await toggle('offline-two',{zone:'true'}),false);
  const settings={...s.settings,limit:7000};assert.equal((await post('/api/settings',settings)).status,200);assert.equal(JSON.parse(await readFile(path.join(dir,'settings-v6.json'),'utf8')).limit,7000);
  const pos=await post('/api/position',{side:'buy',entry:160,quantity:.5,stopLoss:159.8,takeProfit1:160.3,takeProfit2:160.5});assert.equal(pos.status,200);
  assert.equal((await(await get('/api/state')).json()).position.entry,160);
