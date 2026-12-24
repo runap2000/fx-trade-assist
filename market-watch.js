@@ -5,6 +5,22 @@ const ja=d=>d==='buy'?'上昇':d==='sell'?'下降':'横ばい';
 const other=d=>d==='buy'?'sell':'buy';
 const none=(label='有効なライブ価格・確定足を確認中')=>({level:0,direction:null,label,reasons:[]});
 
+// Shared by the existing alert and the two independent simulation scores.
+// Keep both sides observable, even when the 15-minute anchor is neutral.
+export function reversalFlags(b,q,direction){
+ if(!b||b.length<60||!price(q?.mid))return null;
+ const c=b.map(x=>x.close),a=atr(b),s=stoch(b),r=rsi(c,7),old=rsi(c.slice(0,-2),7);
+ if(![a,s.k,s.d,r,old].every(Number.isFinite)||a<=0)return null;
+ const sg=direction==='buy'?1:-1;
+ const priorRange=b.slice(-4,-1),boundary=direction==='buy'?jaBoundary(priorRange,'high'):jaBoundary(priorRange,'low');
+ const signed=(p,ref)=>(p-ref)*sg;
+ const buf=Math.max(.003,a*.1),last=b.at(-1),e5=ema(c,20);
+ const rWeak=(r-old)*sg>=5,stWeak=(s.k-s.d)*sg>=2;
+ const move=Math.max(...b.slice(-4).map(x=>signed(q.mid,x.close)))>=a*.45;
+ const liveBreak=signed(q.mid,boundary)>buf,closeBreak=signed(last.close,boundary)>buf,emaCross=signed(q.mid,e5)>buf;
+ return [rWeak,stWeak,move,emaCross,liveBreak,closeBreak];
+}
+
 // Anchor on the recent established 15m trend, falling back to the hourly
 // trend in mixed conditions. The anchor is independent of the entry score.
 export function reversalWatch(bars,trends,q,{live=true,maxSpread=.03}={}){
@@ -15,14 +31,9 @@ export function reversalWatch(bars,trends,q,{live=true,maxSpread=.03}={}){
  const previous=prior.at(-1)>e20&&e20>e50&&slope>0?'buy':prior.at(-1)<e20&&e20<e50&&slope<0?'sell':'neutral';
  const anchor=previous!=='neutral'?previous:trends['15m'].direction!=='neutral'?trends['15m'].direction:trends['1h'].direction;
  if(anchor==='neutral')return none('明確な基準トレンドなし');
- const direction=other(anchor),sg=direction==='buy'?1:-1,c=b.map(x=>x.close),a=atr(b),s=stoch(b),r=rsi(c,7),old=rsi(c.slice(0,-2),7);
- if(![a,s.k,s.d,r,old].every(Number.isFinite)||a<=0)return none();
- const priorRange=b.slice(-4,-1),boundary=direction==='buy'?jaBoundary(priorRange,'high'):jaBoundary(priorRange,'low');
- const signed=(p,ref)=>(p-ref)*sg;
- const buf=Math.max(.003,a*.1),last=b.at(-1),e5=ema(c,20);
- const rWeak=(r-old)*sg>=5,stWeak=(s.k-s.d)*sg>=2;
- const move=Math.max(...b.slice(-4).map(x=>signed(q.mid,x.close)))>=a*.45;
- const liveBreak=signed(q.mid,boundary)>buf,closeBreak=signed(last.close,boundary)>buf,emaCross=signed(q.mid,e5)>buf;
+ const direction=other(anchor),flags=reversalFlags(b,q,direction);
+ if(!flags)return none();
+ const [rWeak,stWeak,move,emaCross,liveBreak,closeBreak]=flags;
  const reasons=[];
  if(rWeak)reasons.push('5分RSI7の勢いが反対方向へ変化');
  if(stWeak)reasons.push('5分ストキャス K/D が反対方向');
@@ -35,7 +46,7 @@ export function reversalWatch(bars,trends,q,{live=true,maxSpread=.03}={}){
  if(level&&((liveBreak&&(emaCross||closeBreak))||(emaCross&&trends['5m'].direction===direction)))level=2;
  if(level>=2&&previous===anchor&&trends['15m'].direction===direction){level=3;reasons.push('15分確定足のトレンドも反対方向')}
  if(!level)return none('反転の兆しなし（基準：'+ja(anchor)+'）');
- return {level,direction,anchor,label:(direction==='buy'?'上昇':'下降')+['','反転の兆し','反転警戒強化','方向変化を15分足でも確認'][level],reasons,barTime:last.time};
+ return {level,direction,anchor,label:(direction==='buy'?'上昇':'下降')+['','反転の兆し','反転警戒強化','方向変化を15分足でも確認'][level],reasons,barTime:b.at(-1).time};
 }
 function jaBoundary(b,k){return k==='high'?Math.max(...b.map(x=>x.high)):Math.min(...b.map(x=>x.low))}
 

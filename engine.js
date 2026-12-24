@@ -1,6 +1,6 @@
 import {verifiedPause} from './session-gaps.js';
 /** Pure, deterministic market analysis; no API or order execution. All prices JPY. */
-export const VERSION='6.1.0';
+export const VERSION='6.3.0';
 export const PIP=.01;
 export const TF={'5m':300000,'15m':900000,'1h':3600000};
 export const DEFAULTS={balance:50000,available:50000,limit:500,minTarget:30,maxTarget:50,maxSpread:.03,slippage:.01,marginReserve:.5};
@@ -219,14 +219,32 @@ export function analyzeMarket({bars,quote,settings=DEFAULTS,event,news={known:fa
  return {version:VERSION,state,signal:ready?(direction==='buy'?'買い候補':'売り候補'):state==='blocked'?'新規見送り':state==='watch'?(direction==='buy'?'買い準備・条件待ち':'売り準備・条件待ち'):'様子見',direction:ready||state==='watch'?direction:'neutral',bias:direction,ready,score,count,rows,checks,reasons,trend:ts,aligned,regime,volatility:round(regRatio,2),reversal,atr:a,ema20:e.e20,ema50:e.e50,stoch:st,rsi:{r7,r14,r42},fib,zone:side==='neutral'?null:{direction:side,low:round(e.e20-a*.25),high:round(e.e20+a*.25)},structure:struct,volume:vol,plan:ready?plan:null,previewPlan:plan,quote,event,news,forecast:ready?direction:'neutral',barKey:String(b.at(-1).time),chart:b.slice(-36).map(x=>({t:x.time,o:x.open,h:x.high,l:x.low,c:x.close})),updatedAt:now,method:'厳格条件全一致方式'};
 }
 export function evaluateTrade(row,q,now=Date.now()){
- if(row.result!=='監視中'||!q||!price(q.bid)||!price(q.ask)||!price(row.stopLoss)||!price(row.takeProfit1)||!price(row.entry)||!['buy','sell'].includes(row.side))return null;
- const t=timestamp(row.time);
+ if(row.result!=='監視中'||!q||!price(q.bid)||!price(q.ask)||Number(q.ask)<Number(q.bid)||!Number.isFinite(q.time)||!price(row.stopLoss)||!price(row.takeProfit1)||!price(row.entry)||!['buy','sell'].includes(row.side))return null;
+ // Compare provider timestamps with each other. A later quote can reach the
+ // server before its source clock passes the wall time at which we recorded it.
+ const t=Number.isSafeInteger(row.entryTick)?row.entryTick:timestamp(row.time);
  if(!Number.isFinite(t)||q.time<t)return null;
  // An outage makes the ordering of TP/SL unknowable; do not guess.
- if(now-t>24*3600000)return {result:'判定保留',resultReason:'24時間以内に判定できませんでした',closedAt:new Date(now).toISOString()};
- const p=row.side==='buy'?q.bid:q.ask,sl=row.side==='buy'?p<=row.stopLoss:p>=row.stopLoss,tp=row.side==='buy'?p>=row.takeProfit1:p<=row.takeProfit1;
+ if(q.time-t>24*3600000)return {result:'判定保留',resultReason:'24時間以内に判定できませんでした',closedAt:new Date(now).toISOString()};
+ const p=Number(row.side==='buy'?q.bid:q.ask),sl=row.side==='buy'?p<=row.stopLoss:p>=row.stopLoss,tp=row.side==='buy'?p>=row.takeProfit1:p<=row.takeProfit1;
  if(!(sl||tp))return null;
  return {result:sl&&tp?'判定保留':tp?'勝ち':'負け',resultReason:sl&&tp?'価格順序不明':tp?'TP1到達':'SL到達',exitPrice:p,closedAt:new Date(now).toISOString(),pips:round((p-row.entry)*(row.side==='buy'?1:-1)/PIP,1)};
+}
+// Apply one observed quote in feed order. If the same provider time later
+// shows the opposite exit as well, withdraw the provisional win/loss.
+export function settleTrade(row,q,previousTick,now=Date.now()){
+ const active=row.result==='監視中';
+ if(!active&&(row.settledTick!==q.time||!['勝ち','負け'].includes(row.result)))return false;
+ const start=row.entryTick??timestamp(row.time);
+ if(!Number.isFinite(start)||q.time<start||q.time<previousTick)return false;
+ const gap=q.time-Math.max(start,previousTick||0)>45000;
+ const update=active&&gap
+  ?{result:'判定保留',resultReason:'価格監視の中断・順序未確認',closedAt:new Date(now).toISOString()}
+  :evaluateTrade(active?row:{...row,result:'監視中'},q,now);
+ if(!update||!active&&update.result===row.result)return false;
+ if(!active)Object.assign(row,{result:'判定保留',resultReason:'同一時刻にTPとSLの両方に到達',pips:null,exitPrice:null});
+ else Object.assign(row,update,{settledTick:q.time});
+ return true;
 }
 export function stats(items){const w=items.filter(x=>x.result==='勝ち'),l=items.filter(x=>x.result==='負け'),pending=items.filter(x=>x.result==='監視中').length,excluded=items.filter(x=>x.result==='判定保留').length,n=w.length+l.length;
  const gains=w.reduce((v,x)=>v+(finite(x.pips)?Number(x.pips):0),0),loss=l.reduce((v,x)=>v+(finite(x.pips)?Math.abs(Number(x.pips)):0),0);

@@ -6,13 +6,16 @@ import {createHmac,timingSafeEqual,randomUUID,createHash} from 'node:crypto';
 import {WebSocketServer,WebSocket} from 'ws';
 import {HubConnectionBuilder,HttpTransportType,LogLevel} from '@microsoft/signalr';
 import webpush from 'web-push';
-import {VERSION,TF,DEFAULTS,finite,price,timestamp,round,validQuote,cleanBars,normalizeSettings,eventTime,eventState,classifyNews,analyzeMarket,evaluateTrade,stats,atr,barsCurrent,weekendClosed,newsAllowsDirection} from './engine.js';
+import {VERSION,TF,DEFAULTS,finite,price,timestamp,round,validQuote,cleanBars,normalizeSettings,eventTime,eventState,classifyNews,analyzeMarket,settleTrade,stats,atr,barsCurrent,weekendClosed,newsAllowsDirection} from './engine.js';
 import {displayQuote,liveReady,shouldFetchReference,shouldRecoverFeed,createTrailingPublisher} from './quote-flow.js';
 import {jstDay,sampleDecision,recordCandidate} from './diagnostics.js';
 import {marketWatch,reversalWatch,reversalNotifier} from './market-watch.js';
 import {LeadStudy,INTERVAL as LEAD_INTERVAL} from './lead-study.js';
 import {closureTracker} from './session-gaps.js';
 import {addComparison,replayRules,DirectionReview} from './comparison.js';
+import {TurnReview} from './turn-review.js';
+import {ReversalStudy} from './reversal-score.js';
+import {PaperTrades} from './paper-trades.js';
 import {makeMap,ZoneStudy,usableMap,eligibleForZoneAlert} from './chappy.js';
 const notifyReversal=reversalNotifier();
 const ROOT=path.dirname(fileURLToPath(import.meta.url)),DIR=process.env.DATA_DIR||'/data',PORT=Number(process.env.PORT||8080);
@@ -44,7 +47,7 @@ try{
 let journal=arr(await read('signal-journal.json',[])).slice(0,500),position=await read('position.json',{side:'none'}),forecasts=arr(await read('forecast-history.json',[])).slice(0,1000),subscriptions=arr(await read('subscriptions.json',[]));
 if(!position||!['buy','sell','none'].includes(position.side))position={side:'none'};
 // Previous rules are not directly comparable; preserve historical results and exclude any unobserved open simulation.
-const sameRules=x=>['6.0.2','6.0.3',VERSION].includes(x.version);
+const sameRules=x=>['6.0.2','6.0.3','6.1.0','6.2.0',VERSION].includes(x.version);
 let migration=false;
 for(const row of journal)if(row.result==='監視中'){Object.assign(row,{result:'判定保留',resultReason:'サーバー再起動／更新中の価格順序が不明',closedAt:new Date().toISOString()});migration=true}
 if(migration)await write('signal-journal.json',journal);
@@ -56,6 +59,56 @@ function saveDiagnostics(){
  lastDiagnosticSave=Date.now();
  void write('decision-diagnostics-v601.json',diagnosticDays).catch(e=>{lastDiagnosticSave=0;console.error('Diagnostic save:',e.message)});
 }
+// Paper results stay independent of the strict journal, signals and order hints.
+const paperFile='paper-trades-v1.json';
+const paper=new PaperTrades(await fs.readFile(path.join(DIR,paperFile),'utf8').then(JSON.parse).catch(e=>e.code==='ENOENT'?[]:null));
+let paperRevision=0,paperSaveError=false,paperSaving=false,paperRetry=0,paperDirty=paper.changed;
+paper.changed=false;
+function savePaper(){
+ if(!paperDirty||paper.error||paperSaving||Date.now()<paperRetry)return;
+ paperDirty=false;paperSaving=true;
+ void write(paperFile,paper.rows).then(()=>{
+  if(paperSaveError){paperSaveError=false;broadcastState()}
+ }).catch(()=>{
+  paperDirty=true;paperRetry=Date.now()+15000;
+  if(!paperSaveError){paperSaveError=true;console.warn('Paper trade save failed');broadcastState()}
+ }).finally(()=>{paperSaving=false;if(paperDirty)savePaper()});
+}
+function updatePaper(action,notify=true){
+ try{
+  action();
+  if(!paper.changed)return;
+  paper.changed=false;paperDirty=true;paperRevision++;
+  savePaper();
+  if(notify)broadcastState();
+ }catch(e){console.warn('Paper trade update failed',e.message)}
+}
+if(paper.error)console.warn('Saved paper history unreadable; preserving source file');
+// Forecast outcomes and their associated paper trades share one atomic file.
+const reversalFile='reversal-scores-v1.json';
+const reversalStudy=new ReversalStudy(await fs.readFile(path.join(DIR,reversalFile),'utf8')
+ .then(JSON.parse).catch(e=>e.code==='ENOENT'?undefined:null));
+let reversalSaveError=false,reversalSaving=false,reversalRetry=0;
+if(reversalStudy.error)console.warn('Saved reversal scores unreadable; preserving source file');
+function saveReversal(){
+ if(!reversalStudy.changed||reversalStudy.error||reversalSaving||Date.now()<reversalRetry)return;
+ reversalStudy.changed=false;reversalSaving=true;
+ void write(reversalFile,reversalStudy.data).then(()=>{
+  if(reversalSaveError){reversalSaveError=false;broadcastState()}
+ }).catch(()=>{
+  reversalStudy.changed=true;reversalRetry=Date.now()+15000;
+  if(!reversalSaveError){reversalSaveError=true;console.warn('Reversal score save failed');broadcastState()}
+ }).finally(()=>{reversalSaving=false;if(reversalStudy.changed)saveReversal()});
+}
+function updateReversal(action,notify=false){
+ const revision=reversalStudy.revision;
+ try{
+  action();saveReversal();
+  if(notify&&revision!==reversalStudy.revision)broadcastState();
+ }catch{metrics.reversalErrors=(metrics.reversalErrors||0)+1;console.warn('Reversal simulation update failed')}
+}
+const turns=new TurnReview();
+let pastTurns=null;
 const reviewFile='direction-review-v1.json';
 let storedReview;
 try{storedReview=JSON.parse(await fs.readFile(path.join(DIR,reviewFile),'utf8'))}
@@ -80,6 +133,7 @@ function recordDiagnostic(a){
   try{
    addComparison(d.compare603??={},a,barCache,settings);
    review.capture(a,t);flushReview();
+   turns.observe(a,barCache,t);
   }
   catch{metrics.comparisonErrors=(metrics.comparisonErrors||0)+1}
  }
@@ -142,7 +196,19 @@ if(settingsFault||!replayInput.length)replayInput=null;
 function scheduleReplay(raw){
  if(!replayInput||settingsFault)return;
  const rows=replayInput;replayInput=null;
- void replayRules(raw,rows,{...settings},closures.history.map(c=>({...c}))).then(report=>{
+ const replayTurns=new TurnReview();
+ void replayRules(raw,rows,{...settings},closures.history.map(c=>({...c})),replayTurns).then(report=>{
+  pastTurns=replayTurns.report();
+  const stamp=t=>new Date(t+9*3600000).toISOString().slice(5,19);
+  const brief=p=>p&&[stamp(p.t),p.reasons.length];
+  // Aggregate diagnostics only. No credentials, positions or raw quotes.
+  for(const key of ['market','15m','5m']){
+   const events=pastTurns.turns.filter(x=>x.key===key).slice(0,8);
+   console.info('Turn replay:',key,JSON.stringify(events.map(x=>[stamp(x.time),x.side,brief(x.first),brief(x.peak),x.indicators,x.priorTime?stamp(x.priorTime):null])));
+  }
+  console.info('Trend replay:',JSON.stringify(replayTurns.frames.map(x=>[stamp(x.t),x.directions.join('/'),x.sell])));
+  console.info('Warning replay:',JSON.stringify(pastTurns.warnings.slice(0,20).map(x=>[stamp(x.t),x.side,x.reasons.length,x.change??null])));
+
   ruleReplay=report;broadcastState();
   console.info('Rule replay:',JSON.stringify(report));
  }).catch(()=>console.warn('Rule replay failed'));
@@ -160,7 +226,7 @@ function leadZones(row){
  return [z.buy?[z.buy.low,z.buy.high]:null,z.sell?[z.sell.low,z.sell.high]:null];
 }
 const sampleLead=()=>leadStudy.sample(getJSON,()=>market==='open'&&!weekend(),Date.now,leadZones).catch(e=>console.error('Lead study unexpected:',e.message));
-const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.1.0'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
+const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.3.0'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
 const nyParts=(now=Date.now())=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
 const weekend=weekendClosed;
 function sessions(now=Date.now()){return [['東京','Asia/Tokyo',9,18],['シドニー','Australia/Sydney',8,17],['ロンドン','Europe/London',8,17],['ニューヨーク','America/New_York',8,17]].map(([name,tz,open,close])=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));return {name,open:!weekend(now)&&!['Sat','Sun'].includes(p.weekday)&&Number(p.hour)>=open&&Number(p.hour)<close,local:p.hour+':'+p.minute}})}
@@ -211,7 +277,8 @@ function snapshot(){
  if(settingsFault)a={state:'blocked',signal:'設定確認待ち',ready:false,reasons:[settingsFault],updatedAt:now};
  const freshAnalysis=!!fresh&&analysisCurrent(now);
  const insight=freshAnalysis&&quote.time<=now&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,quote.time)&&usableMap(zoneMap,now)?zoneMap:null;
- return {version:VERSION,directionReview:{...review.summary(),saveError:reviewSaveError},insight,zoneStudy:zoneSummary(),analysis:a,quote:displayQuote(quote,referenceQuote,market,now),lastQuoteAt:displayQuote(quote,referenceQuote,market,now)?.time??null,feed,market,event:ev,news:{...news,...ns,items:news.items.slice(0,8)},position:positionView(),settings,leadStudy:leadStudy.summary(),diagnostics:diagnosticDays[jstDay(now)]??null,diagnosticHistory:Object.values(diagnosticDays).sort((a,b)=>b.date.localeCompare(a.date)),stats:stats(journal.filter(x=>sameRules(x))),legacyStats:stats(journal.filter(x=>!sameRules(x))),forecastStats:forecastStats(),journalRevision,sessions:sessions(now),monitor:{...metrics,ruleReplay,settingsFault,studyErrors:leadStudy.errors,pushErrors:pushErrors.length,analysisAge:lastAnalysisAt?now-lastAnalysisAt:null,lastError:settingsFault||lastAnalysisError,uptime:Math.floor((now-started)/1000),freshAnalysis,liveTickAge:quote?Math.max(0,now-quote.time):null,lastStreamReceiveAge:lastStreamAt?now-lastStreamAt:null,referenceAge:referenceQuote?Math.max(0,now-referenceQuote.time):null,quoteSource:displayQuote(quote,referenceQuote,market,now)?.source??null,background:true,pushReady,subscriptions:subscriptions.length},serverTime:now};
+ const reversal={...reversalStudy.summary(now,freshAnalysis&&quote.spread<=settings.maxSpread),saveError:reversalSaveError};
+ return {version:VERSION,reversal,paper:{...paper.summary(),revision:paperRevision,saveError:paperSaveError},directionReview:{...review.summary(),saveError:reviewSaveError},insight,zoneStudy:zoneSummary(),analysis:a,quote:displayQuote(quote,referenceQuote,market,now),lastQuoteAt:displayQuote(quote,referenceQuote,market,now)?.time??null,feed,market,event:ev,news:{...news,...ns,items:news.items.slice(0,8)},position:positionView(),settings,leadStudy:leadStudy.summary(),diagnostics:diagnosticDays[jstDay(now)]??null,diagnosticHistory:Object.values(diagnosticDays).sort((a,b)=>b.date.localeCompare(a.date)),stats:stats(journal.filter(x=>sameRules(x))),legacyStats:stats(journal.filter(x=>!sameRules(x))),forecastStats:forecastStats(),journalRevision,sessions:sessions(now),monitor:{...metrics,ruleReplay,settingsFault,studyErrors:leadStudy.errors,pushErrors:pushErrors.length,analysisAge:lastAnalysisAt?now-lastAnalysisAt:null,lastError:settingsFault||lastAnalysisError,uptime:Math.floor((now-started)/1000),freshAnalysis,liveTickAge:quote?Math.max(0,now-quote.time):null,lastStreamReceiveAge:lastStreamAt?now-lastStreamAt:null,referenceAge:referenceQuote?Math.max(0,now-referenceQuote.time):null,quoteSource:displayQuote(quote,referenceQuote,market,now)?.source??null,background:true,pushReady,subscriptions:subscriptions.length},serverTime:now};
 }
 function send(ws,msg){if(ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<500000)ws.send(JSON.stringify(msg))}
 function broadcastState(){const d={type:'snapshot',data:snapshot()};for(const ws of clients)send(ws,d)}
@@ -276,19 +343,22 @@ async function refreshCalendar(){
 async function checkAlerts(){
  const now=Date.now();for(const e of calendar.events){const t=eventTime(e),mins=(t-now)/60000,name=e.name??e.title??'経済指標';if(mins>0&&mins<=30){const step=mins<=5?'5':'30',key=String(e.id??name)+'|'+t+'|'+step;if(!alertKeys.has(key)){alertKeys.add(key);if(alertKeys.size>250)alertKeys.delete(alertKeys.values().next().value);void push('event','経済指標 '+step+'分前',name+' / '+new Date(t).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})).catch(console.error)}}}
 }
-async function updateJournal(q){
- const gap=lastValidTick&&q.time-lastValidTick>45000,changed=[];
- for(const r of journal){
- if(r.result!=='監視中'){
-  if(r.settledTick===q.time&&(r.result==='勝ち'||r.result==='負け')){
-   const hit=evaluateTrade({...r,result:'監視中'},q);
-   if(hit&&hit.result!==r.result){
-    Object.assign(r,{result:'判定保留',resultReason:'同一時刻にTPとSLの両方に到達',pips:null,exitPrice:null});changed.push(r);
-   }
-  }
-  continue;
+function interruptJournal(reason,t){
+ let changed=false;
+ for(const row of journal){
+  if(row.result!=='監視中')continue;
+  if(!reason&&t-Math.max(lastValidTick,row.entryTick??timestamp(row.time))<=45000)continue;
+  Object.assign(row,{result:'判定保留',resultReason:reason||'価格が45秒超途切れたため順序不明',closedAt:new Date(t).toISOString()});
+  changed=true;
  }
- const update=gap?{result:'判定保留',resultReason:'価格監視の中断・順序未確認',closedAt:new Date().toISOString()}:evaluateTrade(r,q);if(update){Object.assign(r,update,{settledTick:q.time});changed.push(r)}}
+ if(!changed)return;
+ journalRevision++;
+ void write('signal-journal.json',journal).catch(e=>console.error('journal:',e.message));
+ broadcastState();
+}
+async function updateJournal(q){
+ const now=Date.now();
+ const changed=journal.filter(row=>settleTrade(row,q,lastValidTick,now));
  lastValidTick=Math.max(lastValidTick,q.time);
  let fchanged=false;
  for(const f of forecasts){if(!sameRules(f))continue;for(const [key,h] of horizons){const o=f.outcomes?.[key];if(!o||o.status!=='pending'||q.time<(f.createdAt??0)+h)continue;if(q.time>f.createdAt+h+5*60000){Object.assign(o,{status:'missed',reason:'目標時刻付近の有効価格なし'});fchanged=true;continue}const move=round(q.mid-f.price,10),actual=Math.abs(move)<.02?'neutral':move>0?'buy':'sell';Object.assign(o,{status:'done',actual,correct:f.direction===actual,move:round(move,3),evaluatedAt:q.time});fchanged=true}}
@@ -304,14 +374,19 @@ function acceptStreamQuote(q){
  if(!liveQuoteReady(now)&&q.time>=now-5000)resumePending=true;
  feedReceived=now;lastStreamAt=now;feed='connected';quote=q;
  if(distinct){
+  updatePaper(()=>paper.advance(q,now));
+  updateReversal(()=>reversalStudy.advance(q,now),true);
   observeZones(q,now);
-  if(liveQuoteReady(now)&&q.spread<=settings.maxSpread)reviewOutcome(q,now);
+  if(liveQuoteReady(now)&&q.spread<=settings.maxSpread){reviewOutcome(q,now);turns.advance(q,now)}
  }
  if(distinct&&q.time>=lastEvaluated){lastEvaluated=q.time;void updateJournal(q).catch(e=>console.error('journal:',e.message));const p=positionView(),key=p?.action?.includes('到達')?String(p.updatedAt)+'|'+p.action:'';if(key&&key!==lastPositionAlert){lastPositionAlert=key;void push('position','保有ポジションの参考価格到達',p.action).catch(console.error)}}
  tickPublisher.schedule();
 }
 async function closeMarket(reason){
  reviewOutcome(null,Date.now(),true);
+ updatePaper(()=>paper.interrupt('市場休場',Date.now()),false);
+ updateReversal(()=>reversalStudy.interrupt('市場休場',Date.now()));
+ interruptJournal('市場休場',Date.now());
  zones.interrupt('休場');flushZones();zoneMap=null;
  market='closed';feed='休場';quote=null;referenceQuote=null;lastStreamAt=0;
  if(feedConn)await stopFeed();
@@ -350,7 +425,7 @@ async function refreshFallback(){
 }
 const lastLegacyAt=new Map();
 let evaluationBusy=false,refreshBlocked=false,referenceBlocked=false,lastEvaluationBroadcast=0,lastEvaluationSignature='';
-function publishEvaluation(a){const key=JSON.stringify([reviewRevision,reviewSaveError,zoneMap?.start,zoneSaveError,zones.data.active.length,zones.data.rows[0]?.time,a.state,a.signal,a.barKey,a.bias,a.score,a.regime,a.reversal,a.earlyReversal?.level,a.earlyReversal?.direction,a.earlyReversal?.reasons,a.marketWatch?.label,Object.values(a.marketWatch?.zones||{}).map(z=>z?[z.low,z.high,z.status,z.source]:null),a.checks?.map(c=>c.pass),a.ready?[a.plan,a.updatedAt]:null,a.fib?.status,a.fib?.confirmed,a.fib?.nearest?.ratio]);if(key!==lastEvaluationSignature||Date.now()-lastEvaluationBroadcast>=30000){lastEvaluationSignature=key;lastEvaluationBroadcast=Date.now();broadcastState()}}
+function publishEvaluation(a){const key=JSON.stringify([reversalStudy.revision,paperRevision,reviewRevision,reviewSaveError,zoneMap?.start,zoneSaveError,zones.data.active.length,zones.data.rows[0]?.time,a.state,a.signal,a.barKey,a.bias,a.score,a.regime,a.reversal,a.earlyReversal?.level,a.earlyReversal?.direction,a.earlyReversal?.reasons,a.marketWatch?.label,Object.values(a.marketWatch?.zones||{}).map(z=>z?[z.low,z.high,z.status,z.source]:null),a.checks?.map(c=>c.pass),a.ready?[a.plan,a.updatedAt]:null,a.fib?.status,a.fib?.confirmed,a.fib?.nearest?.ratio]);if(key!==lastEvaluationSignature||Date.now()-lastEvaluationBroadcast>=30000){lastEvaluationSignature=key;lastEvaluationBroadcast=Date.now();broadcastState()}}
 const reported=new Map();
 function reportFailure(error,phase){
  const msg=String(error?.message||'');
@@ -417,6 +492,10 @@ async function evaluateCached(){
  if(resumePending&&fresh){lastEvaluationSignature='';resumePending=false}
  state=a;lastAnalysisAt=now;lastAnalysisError='';metrics.analysis++;
  recordDiagnostic(a);
+ if(fresh){
+  updatePaper(()=>paper.capture(a,now),false);
+  updateReversal(()=>reversalStudy.observe(a,barCache,now));
+ }
  // initialize levels only if an older position had none.
  if(fresh&&position.side!=='none'&&price(position.entry)&&(!price(position.stopLoss)||!price(position.takeProfit1)||!price(position.takeProfit2))){
   const sg=position.side==='buy'?1:-1,p={...position};if(!price(p.stopLoss))p.stopLoss=round(p.entry-sg*a.atr*1.5);
@@ -430,7 +509,7 @@ async function evaluateCached(){
   if(key!==lastSignalKey){lastSignalKey=key;void push(a.direction,'FX TRADE ASSIST '+a.signal,'条件全一致。参考価格 '+a.plan.entry.toFixed(3)+' / '+a.plan.pips+'pips目標。実際の価格を確認してください。').catch(console.error)}
   // One active simulation at a time; one per confirmed 15m bar. No overlapping win-rate trials.
   if(!journal.some(x=>sameRules(x)&&x.barKey===a.barKey)&&!journal.some(x=>x.result==='監視中')){
-   journal.unshift({id:randomUUID(),version:VERSION,barKey:a.barKey,time:new Date().toISOString(),signal:a.signal,side:a.direction,entry:a.plan.entry,stopLoss:a.plan.sl,takeProfit1:a.plan.tp1,takeProfit2:a.plan.tp2,result:'監視中',reason:'厳格条件全一致',settings:{...settings},rr:a.plan.rr});
+   journal.unshift({id:randomUUID(),version:VERSION,barKey:a.barKey,time:new Date(now).toISOString(),entryTick:latest.time,signal:a.signal,side:a.direction,entry:a.plan.entry,stopLoss:a.plan.sl,takeProfit1:a.plan.tp1,takeProfit2:a.plan.tp2,result:'監視中',reason:'厳格条件全一致',settings:{...settings},rr:a.plan.rr});
    journal=journal.slice(0,500);journalRevision++;await write('signal-journal.json',journal);
   }
   if(!forecasts.some(x=>sameRules(x)&&x.key===a.barKey)){forecasts.unshift({version:VERSION,key:a.barKey,createdAt:Date.now(),price:latest.mid,direction:a.direction,outcomes:Object.fromEntries(horizons.map(([k])=>[k,{status:'pending'}]))});forecasts=forecasts.slice(0,1000);await write('forecast-history.json',forecasts)}
@@ -457,9 +536,17 @@ async function startFeed(){
  conn.onclose(()=>{if(feedConn===conn){feedConn=null;feed='disconnected';lastStreamAt=0;broadcastState()}});
  try{await conn.start();if(feedConn!==conn)return;feed='subscribed';await conn.invoke('Subscribe',['USDJPY']);metrics.restarts++;broadcastState()}catch(e){feed='disconnected';if(feedConn===conn)await stopFeed();console.error('Feed:',e.message)}finally{feedBusy=false}
 }
+function paperCounts(){
+ const {selected,aligned}=paper.summary();
+ const counts=({wins,losses,pending,excluded})=>({wins,losses,pending,excluded});
+ return {selected:counts(selected),aligned:counts(aligned)};
+}
 let watchdogBusy=false,lastFeedDiagnostic=0;
 async function watchdog(){if(watchdogBusy)return;watchdogBusy=true;try{
  reviewOutcome(null,Date.now());
+ updatePaper(()=>paper.expire(Date.now()));savePaper();
+ updateReversal(()=>reversalStudy.expire(Date.now()),true);
+ interruptJournal(null,Date.now());
  zones.expire(Date.now());flushZones();
  if(weekend()){if(market!=='closed'||feedConn)await closeMarket('週末休場（NY時間基準）');if(clients.size)tickPublisher.schedule();return}
  if(feedConn&&!feedBusy&&shouldRecoverFeed(quote,referenceQuote,feedReceived,lastFeedAttempt)){await stopFeed();feed='stale';broadcastState()}
@@ -468,7 +555,7 @@ async function watchdog(){if(watchdogBusy)return;watchdogBusy=true;try{
  if(clients.size)tickPublisher.schedule();
  if(!feedConn&&market!=='closed')void startFeed();
  const now=Date.now();
- if(now-lastFeedDiagnostic>=60000){lastFeedDiagnostic=now;const shown=displayQuote(quote,referenceQuote,market,now);const age=q=>q?Math.max(0,Math.floor((now-q.time)/1000)):null;console.info('Price feed:',JSON.stringify({market,feed,source:shown?.source??null,displayAgeSeconds:age(shown),streamAgeSeconds:age(quote),referenceAgeSeconds:age(referenceQuote),live:liveQuoteReady(now),zoneLevels:analysisCurrent(now)&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,now)?[zoneMap.support.length,zoneMap.resistance.length]:null,zoneActive:zones.data.active.length,zoneDone:zones.data.rows.length,zoneErrors:metrics.zoneErrors||0,zoneStorage:!zoneSaveError&&!zones.error,strict:stats(journal.filter(sameRules)).total,reviewTotals:review.rows.length,reviewStorage:!review.error&&!reviewSaveError}))}
+ if(now-lastFeedDiagnostic>=60000){lastFeedDiagnostic=now;const shown=displayQuote(quote,referenceQuote,market,now);const age=q=>q?Math.max(0,Math.floor((now-q.time)/1000)):null;console.info('Price feed:',JSON.stringify({market,feed,source:shown?.source??null,displayAgeSeconds:age(shown),streamAgeSeconds:age(quote),referenceAgeSeconds:age(referenceQuote),live:liveQuoteReady(now),zoneLevels:analysisCurrent(now)&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,now)?[zoneMap.support.length,zoneMap.resistance.length]:null,zoneActive:zones.data.active.length,zoneDone:zones.data.rows.length,zoneErrors:metrics.zoneErrors||0,zoneStorage:!zoneSaveError&&!zones.error,strict:stats(journal.filter(sameRules)).total,paper:paperCounts(),reversalSamples:reversalStudy.data.recent.length,reversalLast:reversalStudy.sample?.t??null,reversalPredictions:reversalStudy.rows.length,reversalStorage:!reversalStudy.error&&!reversalSaveError,reversalErrors:metrics.reversalErrors||0,paperStorage:!paper.error&&!paperSaveError,reviewTotals:review.rows.length,reviewStorage:!review.error&&!reviewSaveError}))}
  if(market==='open'&&(!quote||Date.now()-quote.time>45000)&&state.ready)invalidate('リアルタイム価格更新が停止');
  await checkAlerts();
  }finally{watchdogBusy=false}
@@ -508,6 +595,13 @@ const server=http.createServer(async(req,res)=>{
  if(req.method==='GET'&&route==='/api/state')return respond(res,200,snapshot());
  if(req.method==='GET'&&route==='/api/lead-study')return respond(res,200,leadStudy.report());
  if(req.method==='GET'&&route==='/api/zone-history')return respond(res,200,{rows:zones.data.rows.slice(0,20),active:zones.data.active,summary:zoneSummary()});
+ if(req.method==='GET'&&route==='/api/turn-review')return respond(res,200,{live:turns.report(),saved:pastTurns});
+ if(req.method==='GET'&&route==='/api/reversal-study'){
+  const view=u.searchParams.get('view'),{rows,study,recent}=reversalStudy.data;
+  return respond(res,200,{rows:view==='study'?[]:view==='history'?rows.slice(0,50):rows,study,recent:view?undefined:recent,total:rows.length,
+   revision:reversalStudy.revision,error:reversalStudy.error,saveError:reversalSaveError});
+ }
+ if(req.method==='GET'&&route==='/api/paper-trades')return respond(res,200,{items:paper.rows,revision:paperRevision,error:paper.error,saveError:paperSaveError});
  if(req.method==='GET'&&route==='/api/journal')return respond(res,200,{items:journal,stats:stats(journal.filter(x=>sameRules(x)))});
  if(req.method==='GET'&&route==='/api/config')return respond(res,200,{vapidPublicKey:pushReady?VAPID.public:null});
  if(req.method==='POST'&&route==='/api/logout')return respond(res,200,{ok:true},'application/json; charset=utf-8',{'set-cookie':cookie(req,'',0)});
@@ -553,6 +647,7 @@ const server=http.createServer(async(req,res)=>{
 const wss=new WebSocketServer({noServer:true,maxPayload:4096});
 server.on('upgrade',(req,socket,head)=>{if(req.url!=='/stream'||!authorized(req)||!sameOrigin(req)){socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');return socket.destroy()}wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req))});
 wss.on('connection',ws=>{clients.add(ws);send(ws,{type:'snapshot',data:snapshot()});ws.on('error',()=>clients.delete(ws));ws.on('close',()=>clients.delete(ws));});
+savePaper();saveReversal();
 server.listen(PORT,'0.0.0.0',()=>console.log('FX TRADE ASSIST v'+VERSION+' listening on '+PORT+(authReady?'':'; APP_PASSWORD required')));
 if(process.env.FX_OFFLINE_TEST!=='1'){
  void refreshCalendar();void refreshNews();void analyze();void startFeed();

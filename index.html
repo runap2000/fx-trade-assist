@@ -2,15 +2,37 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.1.0</title>
-<link rel="stylesheet" href="/style.css?v=610"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
-<script src="/app.js?v=610" defer></script>
+<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.3.0</title>
+<link rel="stylesheet" href="/style.css?v=630"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
+<script src="/app.js?v=630" defer></script>
 </head>
 <body>
-<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.1.0</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
+<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.3.0</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
 <main>
 <section class="quote"><div class="quote-top"><span class="eyebrow">米ドル / 日本円</span><span id="connection" class="pill warn">接続確認中</span></div><div id="price" class="price">---.---</div><div class="quote-meta"><span>Bid <b id="bid">---</b></span><span>Ask <b id="ask">---</b></span><span>Spread <b id="spread">---</b></span></div><small id="freshness" class="muted">有効な価格を待っています</small></section>
-<section id="decision" class="decision wait" aria-live="polite"><div class="decision-top"><span class="eyebrow">いまの総合判断</span><span id="modeLabel" class="pill neutral">厳格モード</span></div><div class="decision-title"><span id="signalIcon" class="signal-icon">—</span><h1 id="signal">データ確認中</h1></div><p id="decisionReason">判定条件を確認しています。</p><div class="statusline"><span>条件一致</span><b id="passed">-- / --</b></div><div class="progress" aria-hidden="true"><div id="progressFill"></div></div><small class="muted">条件の一致数であり、予測勝率ではありません。</small></section>
+<section id="decision" class="decision wait" aria-live="polite"><div class="decision-top"><span class="eyebrow">いまの総合判断</span><span id="modeLabel" class="pill neutral">厳格モード</span></div><div class="decision-title"><span id="signalIcon" class="signal-icon">—</span><h1 id="signal">データ確認中</h1></div><p id="decisionReason">判定条件を確認しています。</p><div class="statusline"><span>条件一致</span><b id="passed">-- / --</b></div><div class="progress" aria-hidden="true"><div id="progressFill"></div></div><small class="muted">条件の一致数であり、予測勝率ではありません。</small>
+<a class="paper-jump" href="#paperCard"><span>模擬取引の勝敗</span><b id="paperLink">検証成績へ ›</b></a></section>
+<section class="card" id="reversalScore" aria-labelledby="scoreTitle">
+ <div class="section-head"><h2 id="scoreTitle">反転予測スコア</h2><span class="pill neutral">模擬専用</span></div>
+ <div class="rs-grid">
+  <div class="rs-box rs-buy"><div>買い方向</div><b id="rsBuy">—</b><small> / 100点</small>
+   <div class="rs-meter"><div id="rsBuyFill"></div></div>
+   <span id="rsBuyDelta">5分前比 —</span><span id="rsBuyHold">70点以上 —</span></div>
+  <div class="rs-box rs-sell"><div>売り方向</div><b id="rsSell">—</b><small> / 100点</small>
+   <div class="rs-meter"><div id="rsSellFill"></div></div>
+   <span id="rsSellDelta">5分前比 —</span><span id="rsSellHold">70点以上 —</span></div>
+ </div>
+ <div class="notice" id="rsStatus">観測待ち</div>
+ <div class="muted" id="rsTime"></div>
+ <div id="rsError" class="notice warn" hidden></div>
+ <details id="rsDetails"><summary>6項目の配点と検証結果</summary>
+  <div id="rsWeights"></div>
+  <p class="muted">明るい数字が加点中の項目です。方向別に30件以上の結果がある項目から、反転までの時間と空振りを考慮して配点を補正します。模擬取引の勝敗も対象項目ごとに30件から反映します。</p>
+  <p class="muted">基本点が5分で20点以上上昇した場合と、70点以上が5分以上続いた場合の成績も個別に記録し、それぞれ最大±3点を補正します。</p>
+  <div id="rsFactors"></div>
+ </details>
+ <a href="#rsResults" class="paper-jump"><span>反転予測の成績</span><b id="rsJump">確認する ›</b></a>
+</section>
 <section class="card chappy" id="insightCard" aria-labelledby="insightTitle">
  <div class="section-head">
   <h2 id="insightTitle"><svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" stroke-width="1.7"><path d="M19 12v3a4 4 0 0 1-4 4H9l-5 3v-4a4 4 0 0 1-2-3V8a4 4 0 0 1 4-4h5"/><path d="m17.5 1 1.4 4.1L23 6.5l-4.1 1.4-1.4 4.1-1.4-4.1L12 6.5l4.1-1.4Z"/><path d="M7 10h3m-3 4h7"/></svg>チャッピーの見解</h2>
@@ -42,7 +64,13 @@
  </details>
  <div class="ch-foot">内蔵ルールによる解説です。売買判定は上の厳格モードで確認できます。</div>
 </section>
-<section class="card" id="marketWatchCard"><div class="section-head"><h2>市場の方向・反転監視</h2><span id="watchStatus" class="pill neutral">確認中</span></div><div id="marketDirection" class="notice">USD/JPYの方向を分析中</div><div id="earlyReversal" class="notice">反転の兆し：確認中</div><div id="reversalReasons" class="muted"></div><h3>押し目・戻りの監視価格帯</h3><div class="tf-grid watch-grid"><div><label class="green">買いの押し目</label><b id="buyZone">---</b><small id="buyZoneReason" class="muted">確認中</small></div><div><label class="red">売りの戻り</label><b id="sellZone">---</b><small id="sellZoneReason" class="muted">確認中</small></div></div><div id="zoneOverlap" class="notice warn" hidden></div><p id="watchNote" class="muted">監視価格帯は参考水準。到達しても売買判定は成立しません。</p></section>
+<section class="card" id="marketWatchCard"><div class="section-head"><h2>市場の方向・反転監視</h2><span id="watchStatus" class="pill neutral">確認中</span></div><div id="marketDirection" class="notice">USD/JPYの方向を分析中</div><div id="earlyReversal" class="notice">反転の兆し：確認中</div><div id="reversalReasons" class="muted"></div><h3>押し目・戻りの監視価格帯</h3><div class="tf-grid watch-grid"><div><label class="green">買いの押し目</label><b id="buyZone">---</b><small id="buyZoneReason" class="muted">確認中</small></div><div><label class="red">売りの戻り</label><b id="sellZone">---</b><small id="sellZoneReason" class="muted">確認中</small></div></div><div id="zoneOverlap" class="notice warn" hidden></div><p id="watchNote" class="muted">監視価格帯は参考水準。到達しても売買判定は成立しません。</p>
+<details id="turnDetails"><summary>転換前に出ていたサイン</summary>
+<p class="muted">5分・15分・1時間足のうち2つ以上が同じ方向なら「市場の方向」とします。直前1時間に反対方向だった場面を対象に、横ばいを経た転換も確認します。</p>
+<button type="button" id="reloadTurns">最新の記録を確認</button>
+<div id="turnRows"></div>
+<p class="muted">確定直前の15分間を約30秒ごとに調べ、反転警戒が出たときの根拠数と、直前の個別指標10項目を別々に集計。観測できなかった時間帯は判定できません。起動時の再計算は直近24時間以内の保存価格を使い、過去の配信状態や通知時刻とはずれることがあります。15分後の値動きは仲値の上昇をプラス、下落をマイナスで示します。</p>
+</details></section>
 <section id="planCard" class="card"><div class="section-head"><h2>注文の目安</h2><span id="planStatus" class="pill neutral">未成立</span></div><div id="planEmpty" class="empty">全条件が揃うまで、エントリー・決済価格を表示しません。</div><div id="planReady" hidden><div class="entry-grid"><div><label>参考エントリー</label><strong id="planEntry">---</strong></div><div><label>損切り (SL)</label><strong id="planSL" class="red">---</strong></div><div><label>利確1 (TP1)</label><strong id="planTP1" class="green">---</strong></div><div><label>利確2 (TP2)</label><strong id="planTP2" class="green">---</strong></div></div><div class="summary-grid"><div><label>目標値幅</label><b id="targetPips">---</b></div><div><label>損失 : 利益</label><b id="rr">---</b></div><div><label>参考数量上限</label><b id="planLot">---</b></div></div><p id="planRisk" class="muted"></p><p class="notice">目安は配信元の価格基準です。LINE FXの実際の価格・証拠金・約定状況を確認してください。自動発注はしません。</p></div></section>
 <section class="card"><div class="section-head"><h2>先行市場検証</h2><span class="pill" id="leadStudyState">準備中</span></div><div class="notice" id="leadStudySummary">検証データを確認中</div><p class="muted" id="leadStudyCoverage">ドル円の30秒・1分・5分・15分後との関係を記録します。</p><p class="muted" id="overlapStudySummary">監視価格帯の重複も検証します。</p><details><summary>検証の進捗</summary><div id="leadStudyResults"></div><p class="muted">検証専用：売買判定・通知には反映しません。方向の一致率は取引勝率ではありません。14日間または40,320回まで記録します。</p></details></section>
 <section class="card"><div class="section-head"><h2>なぜこの判定？</h2><span id="checkSummary" class="muted">確認中</span></div><div id="checks" class="check-list"><div class="empty">データ待ち</div></div><details><summary>売買候補・見送り原因集計</summary><label>集計日 <select id="diagnosticDay" aria-label="見送り原因の集計日"></select></label><p id="diagnosticSummary" class="muted">本日の集計を開始します</p><p class="muted" id="candidateCount"></p><div id="diagnosticList"></div><p id="diagnosticNote" class="muted">30秒につき1回の観測。取引件数・勝率ではありません。</p></details></section>
@@ -50,10 +78,44 @@
 <section class="card"><div class="section-head"><h2>価格の動き・押し目 / 戻り</h2><span class="pill neutral">15分確定足</span></div><canvas id="chart" aria-label="直近15分ローソク足チャート"></canvas><div class="statusline"><span>EMA20 <b id="ema20">---</b></span><span>ATR14 <b id="atr">---</b></span></div><div id="waitZone" class="notice">3時間足の方向が揃うまで候補ゾーンは非表示</div><div id="fibLabel" class="notice">フィボナッチ分析待ち</div><div id="fibStars" class="stars"></div><div id="fibLevels" class="levelgrid"></div><details><summary>支持・抵抗、価格構造、出来高</summary><div class="detailgrid"><div>価格構造<b id="structure">---</b></div><div>構造ブレイク<b id="breakout">---</b></div><div>直近支持<b id="supports">---</b></div><div>直近抵抗<b id="resists">---</b></div><div>出来高<b id="volume">---</b></div></div></details></section>
 <section class="card"><div class="section-head"><h2>経済指標とニュース</h2><span id="eventStatus" class="pill warn">確認中</span></div><div id="eventText" class="notice">経済指標を取得中</div><div class="event-count"><span id="eventName">次回発表確認中</span><strong id="countdown">--:--:--</strong><small id="eventTime"></small></div><details><summary>関連ニュース・市場時間</summary><div id="newsStatus" class="muted"></div><div id="newsList"></div><div id="marketSessions" class="session-grid"></div></details></section>
 <section class="card"><div class="section-head"><h2>保有ポジション</h2><span id="positionState" class="pill neutral">未登録</span></div><div id="positionView" class="notice">取引アプリで約定した内容を記録できます。</div><div id="positionNumbers" class="detailgrid"></div><details id="positionForm"><summary>ポジションを登録・変更</summary><form id="posForm" class="form"><label>方向<select id="posSide"><option value="buy">買い</option><option value="sell">売り</option></select></label><label>約定価格<input id="posEntry" type="number" min="0.001" step="0.001" required></label><label>数量（Lot、0.1刻み）<input id="qty" type="number" min="0.1" step="0.1" required></label><label>損切り（任意）<input id="posSL" type="number" min="0.001" step="0.001"></label><label>利確1（任意）<input id="posTP1" type="number" min="0.001" step="0.001"></label><label>利確2（任意）<input id="posTP2" type="number" min="0.001" step="0.001"></label><div class="full buttons"><button class="primary" type="submit">登録 / 更新</button><button id="clearPos" type="button" class="danger">登録解除</button></div><small class="full muted">未入力の価格は有効なATR取得時に計算します。実際の売買には連動しません。</small></form></details></section>
-<section class="card"><div class="section-head"><h2>検証成績</h2><span class="pill neutral">v6.0.2 以降</span></div><div class="statusline"><b>厳格モードの模擬取引</b><span id="strictState" class="pill neutral">集計中</span></div>
+<section class="card" id="paperCard">
+ <div class="section-head"><h2>検証成績</h2><span class="pill neutral">模擬専用</span></div>
+ <h3 id="rsResults">反転予測の成績</h3>
+ <div class="paper-panel" id="rsOutcomes"></div>
+ <div class="paper-panel" id="rsPaper"></div>
+ <details id="rsHistory"><summary>反転の予測履歴・勝敗・CSV</summary>
+  <button type="button" id="rsExport">反転予測と模擬取引のCSV出力</button>
+  <div id="rsRows"></div>
+ </details>
+ <details><summary>反転の判定条件</summary>
+  <p>毎分の最初の有効な観測で、直近1時間以内に確認した5分足の方向と逆の点数が70点以上になると予測を記録します。同方向は15分以上あけ、点灯中の重複は数えません。</p>
+  <p>予測後15分以内に5分足が予測方向に転換すれば的中です。確定と同時に出たサインは除きます。欠測・再起動で確認できない場合は集計外です。</p>
+  <p>反転の模擬取引は3つの時間足の一致を待ちません。経済指標の警戒中も検証します。先の反転取引を監視中、または同じ15分足で開始済みの場合は予測だけを記録します。利確・損切りの計算は下の2方式と共通です。</p>
+  <p>予測と対応する模擬取引は直近500件の予測を保存します。利確と損切りの到達順で勝敗を判定するため、転換の的中と勝敗は異なる場合があります。</p>
+ </details>
+ <h3>模擬取引の勝敗</h3>
+ <p class="muted">先に利確に届けば勝ち、損切りに届けば負けです。2通りの開始条件で別々に集計します。少数の結果では優劣を判断できません。</p>
+ <div id="paperError" class="notice warn" hidden></div>
+ <div id="paperSelected" class="paper-panel"></div>
+ <div id="paperAligned" class="paper-panel"></div>
+ <p class="muted" id="statsSync"></p>
+ <details id="paperHistory"><summary>模擬取引の履歴・CSV</summary>
+  <button type="button" id="exportPaper">模擬取引のCSV出力</button>
+  <div id="paperRows"></div>
+ </details>
+ <details><summary>判定条件と勝率の見方</summary>
+  <p>どちらも有効なライブ価格と確定足、設定内のスプレッド、5分・15分・1時間足の方向一致が必要です。</p>
+  <p>9条件ではさらにEMAの向き、同方向5点以上・反対0点、反転警戒・指標・ニュース・資金条件を確認します。値位置、押し目や戻りの反応、目標値幅と損益比は問いません。</p>
+  <p>開始時の15分足ATR14の2倍を利確幅、1.5倍を損切り幅に固定。買いはAskからBid、売りはBidからAskで、到達した配信価格を使います。約定時の滑りや手数料は含みません。</p>
+  <p>各条件で同時に1件、同じ15分足では1回まで。2条件で同じ場面を記録するため合算しません。直近500件を保存し、勝率は勝ち数を勝敗確定数で割って計算します。</p>
+  <p>同時刻に両方に到達、45秒超の欠測、休場、再起動、24時間超過は集計外です。模擬結果は売買通知・注文目安・実際の損益に反映しません。</p>
+ </details>
+</section>
+<section class="card"><div class="section-head"><h2>厳格モードの成績</h2><span class="pill neutral">v6.0.2 以降</span></div><div class="statusline"><b>12条件すべて一致</b><span id="strictState" class="pill neutral">集計中</span></div>
 <div class="notice" id="strictProgress"></div>
-<p id="statsSync" class="muted"></p>
-<div class="dir-review">
+
+<div class="stats-grid"><div class="winrate"><label>参考勝率</label><strong id="winRate">--%</strong><small id="sample">取得中</small></div><div><label>勝ち</label><b id="wins" class="green">—</b><label>負け</label><b id="losses" class="red">—</b></div></div><div class="summary-grid"><div><label>監視中</label><b id="pending">—</b></div><div><label>集計除外</label><b id="excluded">—</b></div><div><label>合計pips</label><b id="netPips">--</b></div></div><p id="statNote" class="muted">参考勝率は模擬シグナルのTP1／SL到達で算出し、実績損益ではありません。</p><details><summary>予測方向の的中率と旧版成績</summary><div class="summary-grid" id="forecastStats"></div><p id="legacy" class="muted"></p><p class="muted">方向予測は候補時のみ記録。時間軸が重なるため独立試行ではありません。</p></details><details><summary>厳格モードの履歴・CSV</summary><div class="buttons"><button id="exportJournal" type="button">CSV出力</button><button id="clearJournal" type="button" class="danger">厳格モードの履歴消去</button></div><div id="journal"></div></details></section>
+<section class="card"><div class="dir-review">
  <div class="section-head"><h3>15分後の方向検証</h3><span class="pill neutral">参考集計</span></div>
  <p class="muted">条件がそろった時点から、15分後の仲値が同じ方向へ2 pips以上動いた割合です。売買の勝率とは分けて集計します。</p>
  <h4>配信中に記録した結果</h4>
@@ -68,10 +130,9 @@
   <div id="reviewDetails"></div>
  </details>
 </div>
-<h3 class="dir-win">模擬取引の勝敗</h3>
-<div class="stats-grid"><div class="winrate"><label>参考勝率</label><strong id="winRate">--%</strong><small id="sample">取得中</small></div><div><label>勝ち</label><b id="wins" class="green">—</b><label>負け</label><b id="losses" class="red">—</b></div></div><div class="summary-grid"><div><label>監視中</label><b id="pending">—</b></div><div><label>集計除外</label><b id="excluded">—</b></div><div><label>合計pips</label><b id="netPips">--</b></div></div><p id="statNote" class="muted">参考勝率は模擬シグナルのTP1／SL到達で算出し、実績損益ではありません。</p><details><summary>予測方向の的中率と旧版成績</summary><div class="summary-grid" id="forecastStats"></div><p id="legacy" class="muted"></p><p class="muted">方向予測は候補時のみ記録。時間軸が重なるため独立試行ではありません。</p></details><details><summary>ジャーナル一覧・CSV</summary><div class="buttons"><button id="exportJournal" type="button">CSV出力</button><button id="clearJournal" type="button" class="danger">新ルールの履歴消去</button></div><div id="journal"></div></details></section>
+</section>
 <section class="card" id="settingsCard"><div class="section-head"><h2>資金・取引条件の設定</h2><span class="pill neutral">手動管理</span></div><form id="riskForm" class="form"><label>口座資金（円）<input id="balance" type="number" min="1000" step="100" required></label><label>利用可能証拠金（円）<input id="available" type="number" min="0" step="100" required></label><label>1回の許容損失（円）<input id="limit" type="number" min="100" step="100" required></label><label>最低目標（pips）<input id="minTarget" type="number" min="5" max="200" step="1" required></label><label>最大目標（pips）<input id="maxTarget" type="number" min="5" max="200" step="1" required></label><label>スプレッド上限（円）<input id="maxSpread" type="number" min="0.001" max="0.2" step="0.001" required></label><label>滑り余裕（円）<input id="slippage" type="number" min="0" max="0.2" step="0.001" required></label><label>証拠金の予備率（%）<input id="marginReserve" type="number" min="10" max="90" step="1" required></label><button type="submit" class="primary full">設定を保存・再判定</button></form><p id="riskNote" class="muted">LINE FXの取引単位1,000通貨、証拠金率4%で参考上限を算出。利用可能証拠金は手動で最新値を入力してください。</p></section>
 <section class="card"><h2>通知と接続</h2><div class="buttons"><button id="soundToggle">通知音：OFF</button><button id="soundTest">音テスト</button><button id="pushToggle">スマホ通知：設定</button><button id="pushTest">通知テスト</button><button id="reconnect">手動再接続</button><button id="logout">ログアウト</button></div><button type="button" id="zoneToggle" disabled>反転候補への接近通知　OFF</button><p id="zoneHelp" class="muted">スマホ通知を登録すると、この端末で接近通知を選べます。</p><div id="monitor" class="muted">サーバー監視状態を確認中</div></section>
-<footer>FX TRADE ASSIST v6.1.0 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
+<footer>FX TRADE ASSIST v6.3.0 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
 </main><div id="toast" role="status" hidden></div>
 </body></html>

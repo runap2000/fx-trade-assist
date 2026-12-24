@@ -162,6 +162,7 @@ function renderReaction(s){
 function renderMarketWatch(a){
  const valid=fresh()&&contextValid&&now()-contextAt<=15000&&num(liveQuote.spread)&&liveQuote.spread<=(latest.settings?.maxSpread??.03)+1e-10;
  renderInsight(a,valid);
+ renderReversal(valid);
  const m=valid?a.marketWatch:null,w=valid?a.earlyReversal:null;
  pill('watchStatus',m?.zones?'監視中':'確認中',m?.zones?'ok':'neutral');
  notice('marketDirection',m?'USD/JPY：'+m.label:'USD/JPY：最新データ確認中');
@@ -198,6 +199,206 @@ function drawChart(a){const canvas=$('chart'),rect=canvas.getBoundingClientRect(
 function renderEvent(){const e=latest?.event;const name=e?.next?.name??e?.next?.title;const t=eventTime(e?.next);pill('eventStatus',e?.level==='none'?'警戒なし':e?.level==='high'?'強警戒':e?.level==='warning'?'発表前':'未確認',e?.level==='none'?'ok':'warn');notice('eventText',e?.label||'経済指標取得待ち',e?.level!=='none');set('eventName',name||'次回予定を確認中');set('eventTime',Number.isFinite(t)?time(t)+'（日本時間）':'');if(Number.isFinite(t)){const sec=Math.max(0,Math.floor((t-now())/1000)),h=Math.floor(sec/3600),m=Math.floor(sec%3600/60),s=sec%60;set('countdown',t<now()?'発表時刻到達':[h,m,s].map(x=>String(x).padStart(2,'0')).join(':'))}else set('countdown','--:--:--')}
 function renderNews(d){const n=d.news||{};set('newsStatus',n.known?'取得 '+time(n.updatedAt)+' · 見出し評価 '+fmt(n.score,2)+(n.partial?' · 一部RSS未取得':''):'ニュースを確認できません：'+(n.error||'更新待ち'));const root=$('newsList');root.replaceChildren();for(const x of n.items||[]){const row=el('article','news-item'),a=el('a','',x.titleJa||x.title);try{const url=new URL(x.url);if(url.protocol==='https:'||url.protocol==='http:'){a.href=url.href;a.target='_blank';a.rel='noopener noreferrer'}}catch{}row.append(a,el('small','',x.source+' / '+time(x.time)+' / '+(x.direction>0?'ドル高寄り':x.direction<0?'ドル安寄り':'中立・判定保留')));if(x.titleJa&&x.titleJa!==x.title)row.append(el('small','','原文：'+x.title));root.append(row)}const sessions=$('marketSessions');sessions.replaceChildren();for(const x of d.sessions||[]){const item=el('div','');item.append(el('span','',x.name+' '+x.local),el('b',x.open?'green':'muted',x.open?' OPEN':' CLOSED'));sessions.append(item)}}
 function renderPosition(p){latestPosition=p;pill('positionState',p?(p.side==='buy'?'買い保有':'売り保有'):'未登録',p?'ok':'neutral');notice('positionView',p?(fresh()?p.action:'最新価格未確認・取引アプリで確認'):'取引アプリで約定した内容を記録できます。',p?.action?.includes('警戒')||p?.action?.includes('到達'));const root=$('positionNumbers');root.replaceChildren();if(p){if(p.atrPending)root.append(el('div','muted','空欄のSL・TPは計算待ち、または入力済み価格との順序を確認してください。'));for(const [name,value] of [['現在価格',fresh()?fmt(p.current):'---'],['約定価格',fmt(p.entry)],['値幅',fresh()&&num(p.pips)?fmt(p.pips,1)+' pips':'---'],['概算損益',fresh()&&num(p.estimatedPnl)?p.estimatedPnl.toLocaleString()+' 円':'---'],['登録SL',fmt(p.stopLoss)],['TP1 / TP2',fmt(p.takeProfit1)+' / '+fmt(p.takeProfit2)],['利益保護の目安',fresh()?fmt(p.protect):'---'],['数量',fmt(p.quantity,1)+' Lot']]){const node=el('div','',name);node.append(el('b','',value));root.append(node)}}if(!posDirty){$('posSide').value=p?.side||'buy';for(const [id,key] of [['posEntry','entry'],['qty','quantity'],['posSL','stopLoss'],['posTP1','takeProfit1'],['posTP2','takeProfit2']])$(id).value=p?.[key]??'';loadedPos=true}}
+const paperLabels={selected:'9条件での模擬取引',aligned:'比較用・3つの時間足が一致'};
+const outcomeColor=r=>r.result==='勝ち'?'green':r.result==='負け'?'red':'amber';
+function paperItem(r,history=false){
+ const item=el('div',history?'record':'trade-info'),title=el('div','statusline');
+ title.append(el('b','',dir(r.side)+'　'+(history?(r.rule==='selected'?'9条件':'時間足一致'):'直近の記録')),
+  el('b',outcomeColor(r),r.result+(num(r.pips)?'　'+signedPips(r.pips):'')));
+ item.append(title,el('small','',time(r.time)+' 開始'),el('p','','開始 '+fmt(r.entry)+'　利確 '+fmt(r.takeProfit1)+'　損切り '+fmt(r.stopLoss)));
+ if(r.closedAt)item.append(el('small','',time(r.closedAt)+'　'+r.resultReason+(num(r.exitPrice)?'　'+fmt(r.exitPrice):'')));
+ return item;
+}
+// The reversal panel never sets the strict signal, sounds, orders or push state.
+const rsNames=['RSI 7の変化','ストキャス K/D','直近4本から逆行','EMA20の反対側','現在値で高安突破','終値で高安突破','5分で＋20点以上','70点以上が5分継続'];
+const rsSides=[['buy','rsBuy','green'],['sell','rsSell','red']];
+const rsChange=v=>num(v)?(v>0?'＋':'')+v+'点':'—';
+const rsRate=v=>num(v)?fmt(v,1)+'%':'未確定';
+let rsDrawn='',rsLoaded='',rsBusy=false;
+function rsRow(root,name,x,y){
+ const r=el('div','rs-row');
+ r.append(el('span','',name),x,y);root.append(r);
+}
+function renderReversal(valid){
+ const r=latest?.reversal,c=r?.current,t=now();
+ const z=valid&&c&&t>=c.t&&t-c.t<90000&&Math.floor(t/300000)===Math.floor(c.t/300000)?c:null;
+ const key=[z?.t,r?.revision,latest?.market,!!r?.error,!!r?.saveError].join('|');
+ if(key===rsDrawn)return;
+ rsDrawn=key;
+ const error=r?.error?'反転予測の履歴を読み取れず、新規記録を停止中です。':r?.saveError?'反転予測の保存を再試行中です。':'';
+ $('rsError').hidden=!error;set('rsError',error);
+ for(const [side,id] of rsSides){
+  const x=z?.[side];
+  set(id,x?.score??'—');$(id+'Fill').style.width=(x?.score??0)+'%';
+  set(id+'Delta','5分前比 '+rsChange(x?.delta));
+  set(id+'Hold',!x?'70点以上 —':x.score<r.threshold?'70点未満':x.held?'70点以上 '+x.held+'分':'70点以上・開始');
+ }
+ const target=z?.eligible,active=target&&z[target].score>=r.threshold;
+ const wait=latest?.market==='closed'?'市場休場':'有効な価格と確定足を確認中';
+ const text=!z?wait:!target?'直近の5分足の方向を確認中':dir(target)+'への反転を検証中　'+(active?'70点以上':'70点まであと'+(r.threshold-z[target].score)+'点');
+ notice('rsStatus',text,!!active);
+ set('rsTime',(z?time(z.t).split(' ').at(-1)+' 観測 ／ ':'')+'毎分更新。点数は勝率ではありません。');
+ const root=$('rsWeights');root.replaceChildren();
+ if(!z){root.append(el('p','muted',wait));return}
+ rsRow(root,'加点中の項目',el('span','green','買い'),el('span','red','売り'));
+ for(let i=0;i<6;i++){
+  rsRow(root,rsNames[i],...rsSides.map(([side,,col])=>{
+   const on=!!(z[side].mask&(1<<i));
+   return el('span',on?col:'muted',(on?'＋':'')+fmt(z[side].weights[i],1));
+  }));
+ }
+ rsRow(root,'勢い・継続の補正',...rsSides.map(([s])=>el('span','',rsChange(z[s].adjustment))));
+}
+function renderRsResults(d){
+ const r=d.reversal,root=$('rsOutcomes'),p=$('rsPaper'),x=r?.paper,f=r?.forecasts;
+ root.replaceChildren();p.replaceChildren();
+ if(!x||!f||r.error){
+  root.append(el('p','muted',r?.error?'反転予測の履歴を確認できません。':'反転予測の集計待ち'));
+  p.hidden=true;set('rsJump','確認する ›');return;
+ }
+ p.hidden=false;
+ set('rsJump',x.wins+'勝 '+x.losses+'敗'+(x.pending?'・監視中':'')+' ›');
+ root.append(el('b','','15分以内の転換　'+rsRate(f.rate)),el('p','',f.hits+'件的中　'+f.misses+'件不成立　'+f.pending+'件確認中'),
+  el('small','','集計外 '+f.excluded+'件'+(num(f.lead)?'　的中時は平均'+fmt(f.lead,1)+'分前に予測':'')));
+ for(const [s,,color] of rsSides){
+  const a=r[s];
+  root.append(el('div',color,dir(s)+'への転換　'+a.hits+' / '+a.closed+'件的中　'+rsRate(a.rate)));
+ }
+ const last=r.latest;
+ if(last)root.append(el('small','','最新 '+time(last.t)+'　'+dir(last.side)+' '+last.score+'点　'+last.forecast+(last.skipped?' ／ 予測のみ・'+last.skipped:'')));
+ else root.append(el('small','','5分足の逆方向が70点以上になると予測を記録します。'));
+ p.append(el('b','','反転の模擬取引　'+rsRate(x.winRate)),el('p','',x.wins+'勝　'+x.losses+'敗　監視中 '+x.pending+'件'),
+  el('small','','集計外 '+x.excluded+'件'+(num(x.netPips)?'　合計 '+signedPips(x.netPips):'')));
+ if(x.latest)p.append(paperItem(x.latest));
+ else p.append(el('small','','新規予測の発生時に自動で開始します。先に利確に届くと勝ち、損切りに届くと負けです。'));
+ if($('rsHistory').open||$('rsDetails').open)void loadRs();
+}
+function rsLoadKey(){
+ const r=latest?.reversal;
+ return [r?.revision,r?.latest?.t,r?.current?.minute,!!$('rsHistory').open,!!$('rsDetails').open].join('|');
+}
+async function loadRs(){
+ if(rsBusy||!latest?.reversal||!($('rsHistory').open||$('rsDetails').open))return;
+ const key=rsLoadKey();
+ if(rsLoaded===key)return;
+ rsBusy=true;
+ try{
+  const d=await api('/api/reversal-study?view='+($('rsHistory').open?'history':'study'));
+  if(d.error)throw Error('保存記録の読み取りに失敗しました。');
+  const root=$('rsFactors'),rows=$('rsRows');
+  root.replaceChildren();rows.replaceChildren();
+  rsRow(root,'個別の的中 / 確定',el('span','green','買い'),el('span','red','売り'));
+  for(let i=0;i<rsNames.length;i++){
+   rsRow(root,rsNames[i],...rsSides.map(([s])=>{
+    const a=d.study[s][i];return el('span','',a.hits+'/'+a.n);
+   }));
+  }
+  if(!d.rows.length)rows.append(el('p','muted','まだ反転の予測記録がありません。'));
+  for(const r of d.rows){
+   const item=el('div','record');
+   item.append(el('b',r.side==='buy'?'green':'red',dir(r.side)+' '+r.score+'点　'+r.forecast+(num(r.lead)?'（'+fmt(r.lead,1)+'分前）':'')),
+    el('small','',time(r.t)+' ／ 5分前比 '+rsChange(r.delta)+' ／ 継続 '+r.held+'分'),
+    el('p','',rsNames.slice(0,6).filter((_,i)=>r.mask&(1<<i)).join('・')));
+   if(r.reason)item.append(el('small','',r.reason));
+   item.append(r.trade?paperItem(r.trade):el('small','','予測のみ ／ '+r.skipped));rows.append(item);
+  }
+  if(d.total>d.rows.length)rows.append(el('p','muted','最新50件を表示中。全件はCSVで確認できます。'));
+  rsLoaded=key;
+ }catch(e){set('rsFactors',e.message);set('rsRows',e.message)}
+ finally{rsBusy=false;if(key!==rsLoadKey())void loadRs()}
+}
+for(const id of ['rsHistory','rsDetails'])$(id).addEventListener('toggle',loadRs);
+$('rsExport').onclick=async()=>{
+ try{
+  const d=await api('/api/reversal-study');
+  if(d.error)throw Error('保存記録を読み取れません。');
+  const keys=['time','side','mid','score','delta5m','heldMinutes','flags','weights','adjustment','forecast','leadMinutes','reason','entry','takeProfit1','stopLoss','result','exitPrice','pips','closedAt','resultReason'];
+  const rows=d.rows.map(r=>({...r.trade,time:new Date(r.t).toISOString(),side:r.side,mid:r.mid,score:r.score,delta5m:r.delta,heldMinutes:r.held,
+   flags:rsNames.slice(0,6).filter((_,i)=>r.mask&(1<<i)).join(' / '),weights:r.weights.join(' / '),adjustment:r.adjustment,
+   forecast:r.forecast,leadMinutes:num(r.lead)?fmt(r.lead,2):'',reason:r.reason,resultReason:r.trade?.resultReason||r.skipped}));
+  downloadCsv(rows,keys,'reversal');
+ }catch(e){toast(e.message)}
+};
+
+let paperLoaded='',paperBusy=false;
+function paperKey(d){
+ const p=d?.paper;
+ return [p?.revision,...Object.keys(paperLabels).map(k=>[p?.[k]?.latest?.time,p?.[k]?.latest?.result,p?.[k]?.total])].join('|');
+}
+async function paperHistory(){
+ if(paperBusy||!$('paperHistory').open||!latest?.paper)return;
+ const key=paperKey(latest);
+ if(paperLoaded===key)return;
+ paperBusy=true;
+ try{
+  const data=await api('/api/paper-trades'),root=$('paperRows');
+  if(data.error)throw Error('履歴を読み取れません。');
+  root.replaceChildren();paperLoaded=key;
+  if(!data.items.length)root.append(el('p','muted','記録はまだありません。'));
+  for(const r of data.items.slice(0,50))root.append(paperItem(r,true));
+  if(data.items.length>50)root.append(el('p','muted','最新50件を表示中。全件はCSVから確認できます。'));
+ }catch(e){set('paperRows',e.message)}
+ finally{paperBusy=false;if(key!==paperKey(latest))void paperHistory()}
+}
+function renderPaper(d){
+ const p=d.paper,s=p?.selected;
+ const error=!p?'模擬取引の集計を待っています。':p.error?'保存済みの履歴を読み込めず、新しい記録を停止しています。':p.saveError?'保存を再試行中です。表示には未保存の記録があります。':'';
+ $('paperError').hidden=!error;set('paperError',error);
+ const focus=s?.total?s:p?.aligned;
+ const line=!focus?.total||p.error?'検証成績へ ›':(focus===s?'9条件':'時間足一致')+'　'+focus.wins+'勝 '+focus.losses+'敗'+(focus.pending?'・'+dir(focus.latest.side)+'監視中':'')+' ›';
+ set('paperLink',line);
+ for(const [key,id] of [['selected','paperSelected'],['aligned','paperAligned']]){
+  const root=$(id),x=p?.[key];root.replaceChildren();
+  if(!x||p.error)continue;
+  const title=el('div','statusline');
+  const status=x.pending?dir(x.latest.side)+'を監視中':d.market==='closed'?'休場':x.total?'次の条件待ち':'成立待ち';
+  title.append(el('b','',paperLabels[key]),el('span','pill '+(x.pending?'warn':'neutral'),status));
+  const grid=el('div','summary-grid');
+  for(const [label,value,cls] of [['勝ち',x.wins,'green'],['負け',x.losses,'red'],['勝率',num(x.winRate)?fmt(x.winRate,1)+'%':'未確定','']]){
+   const cell=el('div','');cell.append(el('label','',label),el('b',cls,value));grid.append(cell);
+  }
+  root.append(title,grid,el('small','','確定 '+x.closed+'件　監視中 '+x.pending+'件　集計外 '+x.excluded+'件'+(num(x.netPips)?'　合計 '+signedPips(x.netPips):'')));
+  if(x.latest)root.append(paperItem(x.latest));
+  else root.append(el('p','muted',key==='selected'?'時間足・スコア・安全条件がそろうと自動で開始します。':'5分・15分・1時間足の方向がそろうと自動で開始します。'));
+ }
+ if($('paperHistory').open)void paperHistory();
+}
+$('paperHistory').addEventListener('toggle',paperHistory);
+let loadingTurns=false;
+async function loadTurns(){
+ if(loadingTurns||!$('turnDetails').open)return;
+ loadingTurns=true;
+ const root=$('turnRows');root.replaceChildren();root.append(el('p','muted','転換の記録を確認中です。'));
+ try{
+  const d=await api('/api/turn-review');root.replaceChildren();
+  for(const [r,label] of [[d.live,'配信中の記録'],[d.saved,'保存価格から再計算']]){
+   if(!r?.last)continue;
+   root.append(el('h4','',label),el('small','muted',time(r.last)+' まで'));
+   for(const [key,name] of [['market','市場の方向'],['5m','5分足'],['15m','15分足']]){
+    const rows=r.turns.filter(x=>x.key===key).slice(0,3);
+    if(!rows.length)root.append(el('p','muted',name+'の転換記録なし'));
+    for(const x of rows){
+     const item=el('div','record'),side=dir(x.side),w=x.peak;
+     item.append(el('b','',name+'　'+(x.side==='sell'?'買い → 売り':'売り → 買い')),el('small','',time(x.time)+' 確定'+(x.neutralMinutes?'（中立 '+x.neutralMinutes+'分を経由）':'')));
+     if(w){
+      item.append(el('p','','最初の警戒 '+time(x.first.t)+'　'+x.first.reasons.length+'項目'),
+       el('p','','最多 '+w.reasons.length+'項目（'+time(w.t)+'）'),el('small','',w.reasons.join(' ／ ')));
+     }else item.append(el('p','muted','直前15分に同じ方向の事前警戒は記録されていません。'));
+     if(x.indicators)item.append(el('p','','直前の個別指標　'+side+' '+x.indicators.length+'/10　'+x.indicators.join('、')),el('small','',time(x.priorTime)+' 観測'));
+     root.append(item);
+    }
+   }
+   if(r.warnings.length)root.append(el('b','','直近の警戒と15分後の値動き'));
+   for(const w of r.warnings.slice(0,5)){
+    root.append(el('p','muted',time(w.t)+'　'+dir(w.side)+'方向 '+w.reasons.length+'項目　'+(num(w.change)?signedPips(w.change):'未確定・欠測')));
+   }
+  }
+  if(!d.live?.last&&!d.saved?.last)root.append(el('p','muted','最初の有効な観測を待っています。'));
+ }catch(e){set('turnRows',e.message)}
+ finally{loadingTurns=false}
+}
+$('turnDetails').addEventListener('toggle',loadTurns);
+$('reloadTurns').onclick=loadTurns;
 function renderReview(d){
  const s=d.stats,dx=d.diagnostics,st=dx?.strict602;
  const status=!s?'成績を取得中':s.pending?'模擬取引を追跡中':s.closed?'確定 '+s.closed+'件':s.excluded?'確定待ち・集計外あり':'全条件の成立待ち';
@@ -241,10 +442,10 @@ function renderReview(d){
   }
  }
 }
-function renderStats(d){renderReview(d);const s=d.stats||{};set('winRate',num(s.winRate)?fmt(s.winRate,1)+'%':'--%');set('sample',d.stats?'確定 '+s.closed+'件':'確認中');set('wins',s.wins??'—');set('losses',s.losses??'—');set('pending',s.pending??'—');set('excluded',s.excluded??'—');set('netPips',num(s.netPips)?fmt(s.netPips,1):'--');set('statNote',(s.interval?'参考95%区間 '+s.interval[0]+'〜'+s.interval[1]+'%。':'')+(num(s.profitFactor)?' 利益幅 / 損失幅 '+s.profitFactor+'。':'')+' 模擬判定です。'+((s.closed||0)<30?' まだ検証件数が少なく、勝率の比較は時期尚早です。':'')+'実際の取引損益ではありません。');const root=$('forecastStats');root.replaceChildren();for(const [k,h] of Object.entries(d.forecastStats||{})){const node=el('div','');node.append(el('label','',k),el('b','',num(h.accuracy)?fmt(h.accuracy,1)+'%':'--%'),el('small','',h.correct+'/'+h.count+'・未 '+h.pending));root.append(node)}const l=d.legacyStats||{};set('legacy','旧版の記録：確定 '+(l.closed??0)+'件、勝率 '+(num(l.winRate)?fmt(l.winRate,1)+'%':'--')+'。新ルールには合算しません。')}
+function renderStats(d){renderPaper(d);renderRsResults(d);renderReview(d);const s=d.stats||{};set('winRate',num(s.winRate)?fmt(s.winRate,1)+'%':'--%');set('sample',d.stats?'確定 '+s.closed+'件':'確認中');set('wins',s.wins??'—');set('losses',s.losses??'—');set('pending',s.pending??'—');set('excluded',s.excluded??'—');set('netPips',num(s.netPips)?fmt(s.netPips,1):'--');set('statNote',(s.interval?'参考95%区間 '+s.interval[0]+'〜'+s.interval[1]+'%。':'')+(num(s.profitFactor)?' 利益幅 / 損失幅 '+s.profitFactor+'。':'')+' 模擬判定です。'+((s.closed||0)<30?' まだ検証件数が少なく、勝率の比較は時期尚早です。':'')+'実際の取引損益ではありません。');const root=$('forecastStats');root.replaceChildren();for(const [k,h] of Object.entries(d.forecastStats||{})){const node=el('div','');node.append(el('label','',k),el('b','',num(h.accuracy)?fmt(h.accuracy,1)+'%':'--%'),el('small','',h.correct+'/'+h.count+'・未 '+h.pending));root.append(node)}const l=d.legacyStats||{};set('legacy','旧版の記録：確定 '+(l.closed??0)+'件、勝率 '+(num(l.winRate)?fmt(l.winRate,1)+'%':'--')+'。新ルールには合算しません。')}
 const settingsKeys=['balance','available','limit','minTarget','maxTarget','maxSpread','slippage','marginReserve'];
 function renderSettings(s){if(!s||settingsDirty)return;if(!loadedSettings||document.activeElement?.closest('#riskForm')===null){for(const k of settingsKeys)$(k).value=s[k]===undefined?'':k==='marginReserve'?Math.round(s[k]*100):s[k];loadedSettings=true}set('riskNote','許容損失 '+fmt(s.limit/s.balance*100,2)+'%（口座資金比）。LINE FXの最低1,000通貨・証拠金率4%を用いた参考上限です。実際の利用可能証拠金・価格を確認してください。')}
-async function loadJournal(revision){if(fetchingJournal)return;fetchingJournal=true;try{const d=await api('/api/journal');records=d.items||[];journalRevision=revision;const root=$('journal');root.replaceChildren();if(!records.length)root.append(el('div','empty','記録はまだありません'));for(const r of records.slice(0,100)){const item=el('div','record'),row=el('div','statusline');row.append(el('b','',r.signal||dir(r.side)),el('b',r.result==='勝ち'?'green':r.result==='負け'?'red':'amber',r.result));item.append(row,el('small','',time(r.time)+' / '+(r.version||'旧版')),el('p','','Entry '+fmt(r.entry)+' | SL '+fmt(r.stopLoss)+' | TP '+fmt(r.takeProfit1)),el('small','',r.resultReason||r.reason||''));root.append(item)}}catch(e){toast(e.message)}finally{fetchingJournal=false}}
+async function loadJournal(revision){if(fetchingJournal)return;fetchingJournal=true;try{const d=await api('/api/journal');records=d.items||[];journalRevision=revision;const root=$('journal');root.replaceChildren();if(!records.length)root.append(el('div','empty','記録はまだありません'));for(const r of records.slice(0,100)){const item=el('div','record'),row=el('div','statusline');row.append(el('b','',r.signal||dir(r.side)),el('b',r.result==='勝ち'?'green':r.result==='負け'?'red':'amber',r.result));if(r.closedAt)row.append(el('small','',time(r.closedAt)+(num(r.exitPrice)?' 決済 '+fmt(r.exitPrice)+'　'+signedPips(r.pips):'')));item.append(row,el('small','',time(r.time)+' / '+(r.version||'旧版')),el('p','','Entry '+fmt(r.entry)+' | SL '+fmt(r.stopLoss)+' | TP '+fmt(r.takeProfit1)),el('small','',r.resultReason||r.reason||''));root.append(item)}}catch(e){toast(e.message)}finally{fetchingJournal=false;if(latest&&revision!==latest.journalRevision)void loadJournal(latest.journalRevision)}}
 const diagnosticLabels={data:'価格・確定足',trend:'3つの時間足の方向',ema:'EMA方向',score:'同方向点数不足・反対点あり',reversal:'レンジ・反転・急変動・突破待ち',event:'経済指標',news:'ニュース',spread:'スプレッド',location:'追い買い・追い売り',trigger:'押し目・戻り',reward:'目標値幅・RR',risk:'資金・許容損失'};
 function renderComparison(root,s,history=false){
  if(!s?.valid||!s.counts)return;
@@ -257,7 +458,7 @@ function renderComparison(root,s,history=false){
   row.append(el('span','',label),el('b','',(s.counts[key]??0)+'件'));box.append(row);
  }
  box.append(el('p','', '方向の監視のみ '+(s.counts.directionOnly||0)+'件。3つの時間足、スコア、安全条件が揃った段階で、押し目の反応や利幅は未確認です。'));
- box.append(el('p','muted','同じ15分足・同方向は1件。売買案はRR1.3以上、反対側0点が必須です。通知・注文目安・検証成績には反映しません。'));
+ box.append(el('p','muted','同じ15分足・同方向は1件。売買案はRR1.3以上、反対側0点が必須です。この比較表の件数は勝敗に加えません。'));
  if(history)box.append(el('small','muted','起動時に保存価格と確定足から再計算。経済指標、ニュース、配信状態は対象外。'));
  else box.append(el('small','muted','30秒ごとの観測で比較。速報の売買候補数とは集計間隔が異なります。'));
  root.append(box);
@@ -339,7 +540,7 @@ function connect(){
  connectAt=Date.now();
  try{sock=new WebSocket(p+'//'+location.host+'/stream')}catch{lostSocket(ws);return}
  ws=sock;
- sock.onopen=()=>{if(ws!==sock)return;previousCandidate=null;previousReversal=null};
+ sock.onopen=()=>{if(ws!==sock)return;journalRevision=-1;paperLoaded='';rsLoaded='';rsDrawn='';previousCandidate=null;previousReversal=null};
  sock.onmessage=e=>{if(ws!==sock)return;try{const msg=JSON.parse(e.data);if(msg.type==='snapshot'&&msg.data?.analysis){
    connected=true;tries=0;statsDue=Date.now()+5000;applySnapshot(msg.data);
   }if(msg.type==='tick'&&connected){
@@ -409,8 +610,11 @@ $('reconnect').onclick=async()=>{try{
  void refreshSaved();toast('再接続を開始しました');
 }catch(e){toast(e.message)}};
 $('logout').onclick=async()=>{try{loggingOut=true;await api('/api/logout',{});if(ws)ws.close();location.assign('/login')}catch(e){loggingOut=false;toast(e.message)}};
-$('clearJournal').onclick=async()=>{if(!confirm('新ルールの模擬記録を削除しますか？ 旧版の記録は残ります。'))return;try{await api('/api/journal/clear',{confirm:'CLEAR'});journalRevision=-1;toast('新ルールの記録を消去しました')}catch(e){toast(e.message)}};
-$('exportJournal').onclick=async()=>{try{const d=await api('/api/journal'),keys=['version','time','signal','side','entry','stopLoss','takeProfit1','takeProfit2','result','exitPrice','pips','closedAt','resultReason'];const cell=v=>{let s=String(v??'');if(/^[=+@\-]/.test(s)&&!/^-[0-9.]+$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};const csv='\ufeff'+[keys.join(','),...d.items.map(r=>keys.map(k=>cell(r[k])).join(','))].join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=el('a');a.href=url;a.download='FX_TRADE_ASSIST_journal_'+new Date(now()+9*3600000).toISOString().slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}catch(e){toast(e.message)}};
+$('clearJournal').onclick=async()=>{if(!confirm('厳格モードの履歴を削除しますか？ 旧版と比較用の模擬記録は残ります。'))return;try{await api('/api/journal/clear',{confirm:'CLEAR'});journalRevision=-1;toast('厳格モードの履歴を消去しました')}catch(e){toast(e.message)}};
+$('exportJournal').onclick=()=>exportTrades(false);
+$('exportPaper').onclick=()=>exportTrades(true);
+async function exportTrades(paper){try{const d=await api(paper?'/api/paper-trades':'/api/journal');if(d.error)throw Error('模擬履歴を読み取れません');const keys=[...(paper?['rule']:[]),'version','time','signal','side','entry','stopLoss','takeProfit1','takeProfit2','result','exitPrice','pips','closedAt','resultReason'];downloadCsv(d.items,keys,paper?'paper':'journal');}catch(e){toast(e.message)}};
+function downloadCsv(items,keys,kind){const cell=v=>{let s=String(v??'');if(/^[=+@\-]/.test(s)&&!/^-[0-9.]+$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};const csv='\ufeff'+[keys.join(','),...items.map(r=>keys.map(k=>cell(r[k])).join(','))].join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=el('a');a.href=url;a.download='FX_TRADE_ASSIST_'+kind+'_'+new Date(now()+9*3600000).toISOString().slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 let previousDisplay='';
 setInterval(()=>{
  checkConnection();renderQuote();renderEvent();

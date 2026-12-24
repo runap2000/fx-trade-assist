@@ -18,13 +18,22 @@ test('private dashboard HTTP integration, settings, position and notification fa
  assert.equal((await fetch(base+'/api/lead-study')).status,401);
  assert.equal((await fetch(base+'/server.js')).status,401);
  assert.equal((await fetch(base+'/api/zone-history')).status,401);
+ for(const endpoint of ['/api/turn-review','/api/paper-trades','/api/reversal-study'])assert.equal((await fetch(base+endpoint)).status,401);
  const login=await fetch(base+'/login',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'password=test-only-password-123',redirect:'manual'});
  assert.equal(login.status,303);const cookie=login.headers.get('set-cookie').split(';')[0];
  const get=route=>fetch(base+route,{headers:{cookie}});
  const post=(route,b)=>fetch(base+route,{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(b)});
  const ui=await get('/');assert.equal(ui.status,200);const html=await ui.text();assert.match(html,/市場の方向・反転監視/);assert.match(html,/id="zoneOverlap"/);assert.match(html,/id="overlapStudySummary"/);assert.equal((await get('/server.js')).status,404);
- let s=await(await get('/api/state')).json();assert.equal(s.version,'6.1.0');assert.equal(s.analysis.ready,false);assert.equal(s.leadStudy.samples,0);const lead=await(await get('/api/lead-study')).json();assert.equal(lead.symbols.length,10);assert.equal(lead.samples,0);assert.equal(lead.zoneStudy.samples,0);assert.equal(lead.zoneResults['1m'].inside.n,0);assert.equal(lead.results['1m']['USD-exJPY'].predicted,0);
+ let s=await(await get('/api/state')).json();assert.equal(s.version,'6.3.0');assert.equal(s.analysis.ready,false);assert.equal(s.leadStudy.samples,0);const lead=await(await get('/api/lead-study')).json();assert.equal(lead.symbols.length,10);assert.equal(lead.samples,0);assert.equal(lead.zoneStudy.samples,0);assert.equal(lead.zoneResults['1m'].inside.n,0);assert.equal(lead.results['1m']['USD-exJPY'].predicted,0);
  assert.match(html,/チャッピーの見解/);assert.equal(s.insight,null);
+ assert.equal(s.reversal.current,null);
+ assert.equal(s.reversal.forecasts.rate,null);assert.equal(s.reversal.paper.winRate,null);
+ assert.deepEqual((await (await get('/api/reversal-study')).json()).rows,[]);
+ assert.match(html,/id="reversalScore"/);
+ assert.equal(s.paper.selected.winRate,null);
+ assert.equal(s.paper.aligned.total,0);
+ assert.deepEqual((await (await get('/api/paper-trades')).json()).items,[]);
+ assert.deepEqual((await (await get('/api/turn-review')).json()).live.turns,[]);
  const history=await(await get('/api/zone-history')).json();
  assert.deepEqual(history.rows,[]);assert.equal(history.summary.n,0);
  const toggle=async(endpoint,preferences)=>{

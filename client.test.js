@@ -30,7 +30,7 @@ function client(){
  return {controls,send,timer:timers[0],ctx,active:()=>socket};
 }
 const n=Date.UTC(2026,11,21,15,30);
-const data={serverTime:n,version:'6.1.0',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
+const data={serverTime:n,version:'6.3.0',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
 const tick=(mid,spread=.007,delta=0)=>({type:'tick',market:'open',feed:'connected',valid:false,analysisAt:n,contextValid:true,serverTime:n+delta,quote:{...data.quote,mid,bid:mid-spread/2,ask:mid+spread/2,time:n+delta,spread}});
 test('live mid moves past the buy band before the next snapshot, overlap updates on that tick',()=>{
  const {send,controls:c}=client();
@@ -130,4 +130,37 @@ test('hanging connection is replaced; HTTP restores stats only and cannot overwr
  release(sampleStats);await new Promise(r=>setImmediate(r));
  assert.equal(c.wins.textContent,1);assert.equal(c.price.textContent,'161.721');
  old.onclose();assert(vm.runInContext('connected',ctx));
+});
+test('paper wins and active sell are visible without changing strict totals, including after reconnect',()=>{
+ const {send,controls:c}=client();
+ const row={time:n,side:'sell',entry:160,stopLoss:160.06,takeProfit1:159.92,result:'監視中'};
+ const pending={total:1,closed:0,pending:1,excluded:0,losses:0,wins:0,winRate:null,latest:row};
+ const done={...pending,pending:0,wins:1,closed:1,winRate:100,netPips:8,latest:{...row,result:'勝ち',exitPrice:159.92,pips:8,closedAt:n+500,resultReason:'TP1到達'}};
+ const read=x=>[x.textContent,...x.children.map(read)].join(' ');
+ send({type:'snapshot',data:{...sampleStats,paper:{aligned:done,selected:pending}}});
+ assert.match(c.paperLink.textContent,/売り監視中/);
+ assert.match(read(c.paperSelected),/未確定.*利確 159.920.*損切り 160.060/);
+ assert.match(read(c.paperAligned),/100.0%.*TP1到達/);
+ assert.equal(c.wins.textContent,0);assert(c.planReady.hidden);
+ send({type:'snapshot',data:{...sampleStats,paper:{aligned:done,selected:done}}});
+ assert.match(c.paperLink.textContent,/1勝 0敗/);assert.equal(c.winRate.textContent,'--%');
+ assert.match(read(c.paperSelected),/TP1到達/);
+});
+test('forecast scores, changes, duration and separate misses/trade wins clear on a stale or reference tick',()=>{
+ const {send,controls:c}=client();
+ const side={score:100,held:5,delta:64,weights:[14.28,28.57,9.52,21.43,4.76,21.43],mask:63,adjustment:0};
+ const current={t:n,eligible:'sell',sell:side,buy:{...side,score:0,delta:null,mask:0,held:0}};
+ const forecasts={closed:1,hits:0,misses:1,pending:0,excluded:0,rate:0,lead:null};
+ const paper={wins:1,losses:0,pending:0,excluded:0,winRate:100};
+ const reversal={current,forecasts,buy:forecasts,sell:forecasts,threshold:70,paper};
+ const read=x=>[x.textContent,...x.children.map(read)].join(' ');
+ send({type:'snapshot',data:{...data,reversal}});
+ assert.equal(c.rsSell.textContent,100);assert.equal(c.rsBuy.textContent,0);
+ assert.match(c.rsSellDelta.textContent,/＋64点/);assert.match(c.rsSellHold.textContent,/5分/);
+ assert.match(c.rsStatus.textContent,/売りへの反転/);
+ assert.match(read(c.rsOutcomes),/1件不成立/);assert.match(read(c.rsPaper),/1勝/);
+ assert.equal(c.winRate.textContent,'--%');assert.equal(c.planReady.hidden,true);
+ const r=tick(161.71);r.quote.source='reference';send(r);assert.equal(c.rsSell.textContent,'—');
+ send(tick(161.71));assert.equal(c.rsSell.textContent,100);
+ send(tick(161.71,.007,91000));assert.equal(c.rsSell.textContent,'—');
 });

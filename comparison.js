@@ -132,7 +132,7 @@ export function addComparison(summary,a,bars,settings){
 // Pairs historical quotes with the last candles that had closed by the time
 // of each observation. News and event states are unavailable in this sample.
 // Deliberately never returns an analysis or a trade.
-export async function replayRules(raw,rows,settings,closures=[]){
+export async function replayRules(raw,rows,settings,closures=[],turns=null){
  const out={total:rows.length,valid:0,skipQuote:0,skipBars:0,skipAnalysis:0,aligned:0,rr:0,exceptReward:0};
  const review=new DirectionReview();
  let slot=-1,bars=null,lastTime=0;
@@ -145,7 +145,7 @@ export async function replayRules(raw,rows,settings,closures=[]){
   const quote=validQuote({bid:q[3],ask:q[4],mid:q[0],timestamp:q[1]},t,{maxAge:5000});
   if(!quote){out.skipQuote++;continue}
   // Settle at the first timely price, independently of whether a later bar qualifies.
-  if(quote.spread<=settings.maxSpread)review.advance(quote,t);
+  if(quote.spread<=settings.maxSpread){review.advance(quote,t);turns?.advance(quote,t)}
   const k=Math.floor(t/TF['5m']);
   if(k!==slot){
    slot=k;
@@ -157,6 +157,7 @@ export async function replayRules(raw,rows,settings,closures=[]){
    const a=analyzeMarket({bars,quote,settings,now:t,event:{level:'none'},news:{known:true,score:0}});
    addComparison(out,a,bars,settings);
    review.capture(a,t);
+   turns?.observe(a,bars,t,'saved');
   }catch{out.skipAnalysis++}
  }
  review.advance(null,rows.at(-1)?.t||0);
