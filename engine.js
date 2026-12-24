@@ -1,6 +1,6 @@
 import {verifiedPause} from './session-gaps.js';
 /** Pure, deterministic market analysis; no API or order execution. All prices JPY. */
-export const VERSION='6.3.0';
+export const VERSION='6.3.1';
 export const PIP=.01;
 export const TF={'5m':300000,'15m':900000,'1h':3600000};
 export const DEFAULTS={balance:50000,available:50000,limit:500,minTarget:30,maxTarget:50,maxSpread:.03,slippage:.01,marginReserve:.5};
@@ -36,7 +36,42 @@ export function barsCurrent(bars,now=Date.now(),grace=60000){
   return Number.isFinite(last)&&last+interval<=now&&now-last<2*interval+grace;
  });
 }
+// The standard cleaner never uses a parent candle to authorise an entry.
+// A separate simulation can verify the observed M5 bars against one closed
+// M15 candle during the New York rollover. No price or tick is filled in.
+function matchingRollover(raw,from,to,now){
+ const step=TF['5m'],block=TF['15m'],begin=from+step,base=Math.floor(begin/block)*block;
+ if(begin%step||to%step||to<=begin||to>=base+block||now<base+block||weekendClosed(base))return false;
+ const parts=Object.fromEntries(nyClock.formatToParts(new Date(base)).map(x=>[x.type,x.value]));
+ if(parts.hour!=='17'||parts.minute!=='00')return false;
+ const time=r=>timestamp(r?.openTime??r?.timestamp);
+ const inBlock=r=>time(r)>=base&&time(r)<base+block;
+ const parents=raw['15m'].filter(inBlock),children=raw['5m'].filter(inBlock).sort((a,b)=>time(a)-time(b));
+ const valid=r=>r.isOpen===false&&Number.isSafeInteger(r.tickVolume)&&r.tickVolume>0&&
+  [r.open,r.high,r.low,r.close].every(v=>Number.isFinite(v)&&v>0)&&
+  r.high>=Math.max(r.open,r.close)&&r.low<=Math.min(r.open,r.close);
+ if(parents.length!==1||time(parents[0])!==base||!valid(parents[0])||
+   !children.length||children.length>2||children.some(r=>!valid(r)||time(r)%step)||
+   new Set(children.map(time)).size!==children.length)return false;
+ const parent=parents[0];
+ return children[0].open===parent.open&&children.at(-1).close===parent.close&&
+  Math.max(...children.map(r=>r.high))===parent.high&&Math.min(...children.map(r=>r.low))===parent.low&&
+  children.reduce((n,r)=>n+r.tickVolume,0)===parent.tickVolume;
+}
+export function paperRolloverBars(raw,now,closures=[]){
+ const bars={};
+ for(const k of ['15m','1h'])bars[k]=cleanBars(raw[k],TF[k],now,closures);
+ let matched=false;
+ bars['5m']=checkedBars(raw['5m'],TF['5m'],now,closures,(from,to)=>{
+  if(!matchingRollover(raw,from,to,now))return false;
+  matched=true;return true;
+ });
+ return matched&&barsCurrent(bars,now,0)?bars:null;
+}
 export function cleanBars(input,interval,now=Date.now(),closures=[]){
+ return checkedBars(input,interval,now,closures);
+}
+function checkedBars(input,interval,now,closures,paperMatch=null){
  if(!Array.isArray(input))throw Error('ローソク足データ形式が不正');
  const map=new Map();
  for(const b of input){
@@ -54,7 +89,7 @@ export function cleanBars(input,interval,now=Date.now(),closures=[]){
  for(let i=bars.length-1;i>0;i--){
   const from=bars[i-1].time,to=bars[i].time;
   if(to-from===interval||scheduledGap(from,to,interval))continue;
-  if(verifiedPause(closures,from,to,interval)&&!input.some(row=>{
+  if((verifiedPause(closures,from,to,interval)||paperMatch?.(from,to))&&!input.some(row=>{
    const time=timestamp(row?.openTime??row?.timestamp);return time>from&&time<to;
   }))continue;
   if(bars.length-i<60)throw Error('直近ローソク足に欠落または時刻ずれ');

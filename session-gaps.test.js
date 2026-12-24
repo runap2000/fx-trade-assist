@@ -43,3 +43,40 @@ test('outage, unexpected market, isolated closure, discontinuity, changed last t
  const summer=Date.UTC(2026,6,6,21,5);
  assert(verifiedPause(capture(summer,summer-ms).history,summer-ms,summer+ms,ms));
 });
+
+import {paperRolloverBars} from './engine.js';
+function rolloverSeries(roll){
+ const t=roll+TF['1h'];
+ const r=Object.fromEntries(Object.entries(TF).map(([k,dt])=>[k,Array.from({length:130},(_,i)=>({
+  ...raw(t-(130-i)*dt),isOpen:false,tickVolume:8
+ }))]));
+ r['5m']=r['5m'].filter(x=>x.openTime!==roll&&x.openTime!==roll+ms);
+ return r;
+}
+test('matched 15m OHLC and tick totals permit only the separate paper series, in winter and summer',()=>{
+ for(const roll of [Date.UTC(2026,11,23,22),Date.UTC(2026,6,7,21)]){
+  const r=rolloverSeries(roll),t=roll+TF['1h'];
+  const bars=paperRolloverBars(r,t);
+  assert.equal(bars['5m'].length,128);assert.equal(bars['5m'].at(-1).time,t-ms);
+  assert(!bars['5m'].some(x=>x.time===roll||x.time===roll+ms));
+  assert.throws(()=>cleanBars(r['5m'],ms,t),/欠落/);
+ }
+});
+test('paper rollover rejects different prices, missing ticks, invalid children, outages and stale higher frames',()=>{
+ const roll=Date.UTC(2026,11,23,22),t=roll+TF['1h'];
+ for(const bad of [{tickVolume:9},{open:161.2},{low:159},{close:161.5},{high:162.1},{tickVolume:0},{tickVolume:undefined},{isOpen:true}]){
+  const r=rolloverSeries(roll);Object.assign(r['15m'].find(x=>x.openTime===roll),bad);
+  assert.throws(()=>paperRolloverBars(r,t),/欠落/);
+ }
+ for(const mode of ['duplicate','extra','earlier','invalid','hourly','wrong time']){
+  const base=mode==='wrong time'?roll+2*TF['1h']:roll;
+  const r=rolloverSeries(base),x=r['5m'].find(z=>z.openTime===base+2*ms);
+  if(mode==='duplicate')r['5m'].push({...x});
+  if(mode==='invalid')r['5m'].push({...x,openTime:base,open:0});
+  if(mode==='extra')r['5m'].splice(-2,1);
+  if(mode==='earlier')r['5m'].splice(-15,1);
+  if(mode==='hourly')r['1h'].pop();
+  let result;try{result=paperRolloverBars(r,base+TF['1h'])}catch(e){assert.match(e.message,/欠落|停止/)}
+  assert(!result,mode);
+ }
+});

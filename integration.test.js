@@ -206,6 +206,41 @@ await t.test('live score opens an independent sell, stores both outcomes and rel
   await restored.flushWrites();assert.equal(JSON.parse(await fs.readFile(file,'utf8')).rows[0].forecast,'集計外');
  }finally{clock=now;process.env.DATA_DIR=dir;live?.close();restored?.close()}
 });
+await t.test('matched rollover on a live stream starts paper scoring while strict judgment, notices and journal stay disabled',async()=>{
+ const folder=await fs.mkdtemp(join(tmp,'rollover-'));process.env.DATA_DIR=folder;
+ const prior=globalThis.fetch;
+ let live;
+ try{
+  clock=now;
+  const roll=base-3*TF['1h'];
+  const raw=Object.fromEntries(Object.entries(f.bars).map(([k,b])=>[k,b.map(x=>({...x,openTime:x.time,tickVolume:8,isOpen:false}))]));
+  raw['5m']=raw['5m'].filter(r=>r.time!==roll&&r.time!==roll+TF['5m']);
+  const child=raw['5m'].find(r=>r.time===roll+2*TF['5m']),parent=raw['15m'].find(r=>r.time===roll);
+  for(const k of ['open','high','low','close'])parent[k]=child[k];
+  let calls=0;
+  globalThis.fetch=async url=>{
+   calls++;
+   const k=new URL(url).searchParams.get('interval');
+   return Response.json(k?{bars:raw[k]}:{...f.quote,symbol:'USDJPY',timestamp:clock,marketState:'open'});
+  };
+  live=await import(pathToFileURL(join(tmp,'local.mjs'))+'?rollover');
+  live.setup({a:A,q:f.quote,bars:null});await live.analyze();
+  let d=live.snapshot();
+  assert.equal(calls,4);assert.equal(d.reversal.paperOnly,true);
+  assert.equal(d.reversal.current.t,clock);assert.equal(d.paper.aligned.pending,1);
+  assert.equal(d.analysis.ready,false);assert(!d.analysis.plan);assert.equal(d.monitor.freshAnalysis,false);
+  assert.equal(d.stats.total,0);assert.deepEqual(live.captures,[]);
+  await live.flushWrites();
+  const file=join(folder,'reversal-scores-v1.json');
+  assert.equal(JSON.parse(await fs.readFile(file)).recent.length,1);
+  clock+=6000;assert.equal(live.snapshot().reversal.current,null);
+  clock=now+60000;parent.tickVolume++;
+  live.setup({a:A,q:{...f.quote,time:clock},bars:null});await live.analyze();await live.evaluateCached();
+  d=live.snapshot();assert.equal(d.reversal.current,null);assert(!d.reversal.paperOnly);
+  assert(!d.analysis.ready);assert.deepEqual(live.captures,[]);
+  await live.flushWrites();assert.equal(JSON.parse(await fs.readFile(file)).recent.length,1);
+ }finally{clock=now;globalThis.fetch=prior;process.env.DATA_DIR=dir;live?.close()}
+});
 await t.test('strict journal keeps v6.1.0 results and new ticks with a delayed source clock settle correctly',async()=>{
  const dir2=await fs.mkdtemp(join(tmp,'strict-'));process.env.DATA_DIR=dir2;
  let live;

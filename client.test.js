@@ -30,7 +30,7 @@ function client(){
  return {controls,send,timer:timers[0],ctx,active:()=>socket};
 }
 const n=Date.UTC(2026,11,21,15,30);
-const data={serverTime:n,version:'6.3.0',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
+const data={serverTime:n,version:'6.3.1',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
 const tick=(mid,spread=.007,delta=0)=>({type:'tick',market:'open',feed:'connected',valid:false,analysisAt:n,contextValid:true,serverTime:n+delta,quote:{...data.quote,mid,bid:mid-spread/2,ask:mid+spread/2,time:n+delta,spread}});
 test('live mid moves past the buy band before the next snapshot, overlap updates on that tick',()=>{
  const {send,controls:c}=client();
@@ -163,4 +163,14 @@ test('forecast scores, changes, duration and separate misses/trade wins clear on
  const r=tick(161.71);r.quote.source='reference';send(r);assert.equal(c.rsSell.textContent,'—');
  send(tick(161.71));assert.equal(c.rsSell.textContent,100);
  send(tick(161.71,.007,91000));assert.equal(c.rsSell.textContent,'—');
+});
+test('matched rollover renders a live paper score without exposing the strict entry or keeping a stale score',()=>{
+ const {send,controls:c}=client(),side={score:45,held:0,delta:1,mask:7,weights:[10,20,15,25,20,10],adjustment:0};
+ const reversal={paperOnly:true,threshold:70,current:{t:n,eligible:'sell',sell:side,buy:side}};
+ const analysis={state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,reasons:['5m 欠落']};
+ send({type:'snapshot',data:{...data,analysis,reversal}});
+ assert.equal(c.rsSell.textContent,45);assert.match(c.rsTime.textContent,/模擬検証のみ/);
+ assert.equal(c.signal.textContent,'新規見送り');assert.equal(c.planReady.hidden,true);
+ send({...tick(161.728,.04),contextValid:false});assert.equal(c.rsSell.textContent,'—');
+ send({...tick(161.728,.007,95000),contextValid:false});assert.equal(c.rsSell.textContent,'—');
 });

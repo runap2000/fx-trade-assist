@@ -162,7 +162,7 @@ function renderReaction(s){
 function renderMarketWatch(a){
  const valid=fresh()&&contextValid&&now()-contextAt<=15000&&num(liveQuote.spread)&&liveQuote.spread<=(latest.settings?.maxSpread??.03)+1e-10;
  renderInsight(a,valid);
- renderReversal(valid);
+ renderReversal(valid||!!latest?.reversal?.paperOnly&&fresh()&&num(liveQuote.spread)&&liveQuote.spread<=(latest.settings?.maxSpread??.03)+1e-10);
  const m=valid?a.marketWatch:null,w=valid?a.earlyReversal:null;
  pill('watchStatus',m?.zones?'監視中':'確認中',m?.zones?'ok':'neutral');
  notice('marketDirection',m?'USD/JPY：'+m.label:'USD/JPY：最新データ確認中');
@@ -222,7 +222,7 @@ function rsRow(root,name,x,y){
 function renderReversal(valid){
  const r=latest?.reversal,c=r?.current,t=now();
  const z=valid&&c&&t>=c.t&&t-c.t<90000&&Math.floor(t/300000)===Math.floor(c.t/300000)?c:null;
- const key=[z?.t,r?.revision,latest?.market,!!r?.error,!!r?.saveError].join('|');
+ const key=[z?.t,r?.revision,latest?.market,!!r?.paperOnly,!!r?.error,!!r?.saveError].join('|');
  if(key===rsDrawn)return;
  rsDrawn=key;
  const error=r?.error?'反転予測の履歴を読み取れず、新規記録を停止中です。':r?.saveError?'反転予測の保存を再試行中です。':'';
@@ -237,7 +237,7 @@ function renderReversal(valid){
  const wait=latest?.market==='closed'?'市場休場':'有効な価格と確定足を確認中';
  const text=!z?wait:!target?'直近の5分足の方向を確認中':dir(target)+'への反転を検証中　'+(active?'70点以上':'70点まであと'+(r.threshold-z[target].score)+'点');
  notice('rsStatus',text,!!active);
- set('rsTime',(z?time(z.t).split(' ').at(-1)+' 観測 ／ ':'')+'毎分更新。点数は勝率ではありません。');
+ set('rsTime',(z&&r?.paperOnly?'15分足と照合済み。模擬検証のみ稼働中。':'')+(z?time(z.t).split(' ').at(-1)+' 観測 ／ ':'')+'毎分更新。点数は勝率ではありません。');
  const root=$('rsWeights');root.replaceChildren();
  if(!z){root.append(el('p','muted',wait));return}
  rsRow(root,'加点中の項目',el('span','green','買い'),el('span','red','売り'));

@@ -2,12 +2,12 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.3.0</title>
-<link rel="stylesheet" href="/style.css?v=630"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
-<script src="/app.js?v=630" defer></script>
+<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.3.1</title>
+<link rel="stylesheet" href="/style.css?v=631"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
+<script src="/app.js?v=631" defer></script>
 </head>
 <body>
-<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.3.0</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
+<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.3.1</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
 <main>
 <section class="quote"><div class="quote-top"><span class="eyebrow">米ドル / 日本円</span><span id="connection" class="pill warn">接続確認中</span></div><div id="price" class="price">---.---</div><div class="quote-meta"><span>Bid <b id="bid">---</b></span><span>Ask <b id="ask">---</b></span><span>Spread <b id="spread">---</b></span></div><small id="freshness" class="muted">有効な価格を待っています</small></section>
 <section id="decision" class="decision wait" aria-live="polite"><div class="decision-top"><span class="eyebrow">いまの総合判断</span><span id="modeLabel" class="pill neutral">厳格モード</span></div><div class="decision-title"><span id="signalIcon" class="signal-icon">—</span><h1 id="signal">データ確認中</h1></div><p id="decisionReason">判定条件を確認しています。</p><div class="statusline"><span>条件一致</span><b id="passed">-- / --</b></div><div class="progress" aria-hidden="true"><div id="progressFill"></div></div><small class="muted">条件の一致数であり、予測勝率ではありません。</small>
@@ -133,6 +133,6 @@
 </section>
 <section class="card" id="settingsCard"><div class="section-head"><h2>資金・取引条件の設定</h2><span class="pill neutral">手動管理</span></div><form id="riskForm" class="form"><label>口座資金（円）<input id="balance" type="number" min="1000" step="100" required></label><label>利用可能証拠金（円）<input id="available" type="number" min="0" step="100" required></label><label>1回の許容損失（円）<input id="limit" type="number" min="100" step="100" required></label><label>最低目標（pips）<input id="minTarget" type="number" min="5" max="200" step="1" required></label><label>最大目標（pips）<input id="maxTarget" type="number" min="5" max="200" step="1" required></label><label>スプレッド上限（円）<input id="maxSpread" type="number" min="0.001" max="0.2" step="0.001" required></label><label>滑り余裕（円）<input id="slippage" type="number" min="0" max="0.2" step="0.001" required></label><label>証拠金の予備率（%）<input id="marginReserve" type="number" min="10" max="90" step="1" required></label><button type="submit" class="primary full">設定を保存・再判定</button></form><p id="riskNote" class="muted">LINE FXの取引単位1,000通貨、証拠金率4%で参考上限を算出。利用可能証拠金は手動で最新値を入力してください。</p></section>
 <section class="card"><h2>通知と接続</h2><div class="buttons"><button id="soundToggle">通知音：OFF</button><button id="soundTest">音テスト</button><button id="pushToggle">スマホ通知：設定</button><button id="pushTest">通知テスト</button><button id="reconnect">手動再接続</button><button id="logout">ログアウト</button></div><button type="button" id="zoneToggle" disabled>反転候補への接近通知　OFF</button><p id="zoneHelp" class="muted">スマホ通知を登録すると、この端末で接近通知を選べます。</p><div id="monitor" class="muted">サーバー監視状態を確認中</div></section>
-<footer>FX TRADE ASSIST v6.3.0 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
+<footer>FX TRADE ASSIST v6.3.1 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
 </main><div id="toast" role="status" hidden></div>
 </body></html>

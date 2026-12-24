@@ -6,7 +6,7 @@ import {createHmac,timingSafeEqual,randomUUID,createHash} from 'node:crypto';
 import {WebSocketServer,WebSocket} from 'ws';
 import {HubConnectionBuilder,HttpTransportType,LogLevel} from '@microsoft/signalr';
 import webpush from 'web-push';
-import {VERSION,TF,DEFAULTS,finite,price,timestamp,round,validQuote,cleanBars,normalizeSettings,eventTime,eventState,classifyNews,analyzeMarket,settleTrade,stats,atr,barsCurrent,weekendClosed,newsAllowsDirection} from './engine.js';
+import {VERSION,TF,DEFAULTS,finite,price,timestamp,round,validQuote,cleanBars,paperRolloverBars,normalizeSettings,eventTime,eventState,classifyNews,analyzeMarket,settleTrade,stats,atr,barsCurrent,weekendClosed,newsAllowsDirection} from './engine.js';
 import {displayQuote,liveReady,shouldFetchReference,shouldRecoverFeed,createTrailingPublisher} from './quote-flow.js';
 import {jstDay,sampleDecision,recordCandidate} from './diagnostics.js';
 import {marketWatch,reversalWatch,reversalNotifier} from './market-watch.js';
@@ -47,7 +47,7 @@ try{
 let journal=arr(await read('signal-journal.json',[])).slice(0,500),position=await read('position.json',{side:'none'}),forecasts=arr(await read('forecast-history.json',[])).slice(0,1000),subscriptions=arr(await read('subscriptions.json',[]));
 if(!position||!['buy','sell','none'].includes(position.side))position={side:'none'};
 // Previous rules are not directly comparable; preserve historical results and exclude any unobserved open simulation.
-const sameRules=x=>['6.0.2','6.0.3','6.1.0','6.2.0',VERSION].includes(x.version);
+const sameRules=x=>['6.0.2','6.0.3','6.1.0','6.2.0','6.3.0',VERSION].includes(x.version);
 let migration=false;
 for(const row of journal)if(row.result==='監視中'){Object.assign(row,{result:'判定保留',resultReason:'サーバー再起動／更新中の価格順序が不明',closedAt:new Date().toISOString()});migration=true}
 if(migration)await write('signal-journal.json',journal);
@@ -226,7 +226,7 @@ function leadZones(row){
  return [z.buy?[z.buy.low,z.buy.high]:null,z.sell?[z.sell.low,z.sell.high]:null];
 }
 const sampleLead=()=>leadStudy.sample(getJSON,()=>market==='open'&&!weekend(),Date.now,leadZones).catch(e=>console.error('Lead study unexpected:',e.message));
-const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.3.0'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
+const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.3.1'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
 const nyParts=(now=Date.now())=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
 const weekend=weekendClosed;
 function sessions(now=Date.now()){return [['東京','Asia/Tokyo',9,18],['シドニー','Australia/Sydney',8,17],['ロンドン','Europe/London',8,17],['ニューヨーク','America/New_York',8,17]].map(([name,tz,open,close])=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));return {name,open:!weekend(now)&&!['Sat','Sun'].includes(p.weekday)&&Number(p.hour)>=open&&Number(p.hour)<close,local:p.hour+':'+p.minute}})}
@@ -277,7 +277,8 @@ function snapshot(){
  if(settingsFault)a={state:'blocked',signal:'設定確認待ち',ready:false,reasons:[settingsFault],updatedAt:now};
  const freshAnalysis=!!fresh&&analysisCurrent(now);
  const insight=freshAnalysis&&quote.time<=now&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,quote.time)&&usableMap(zoneMap,now)?zoneMap:null;
- const reversal={...reversalStudy.summary(now,freshAnalysis&&quote.spread<=settings.maxSpread),saveError:reversalSaveError};
+ const paperOnly=paperWindowLive(now);
+ const reversal={...reversalStudy.summary(now,paperOnly||freshAnalysis&&quote.spread<=settings.maxSpread),paperOnly,saveError:reversalSaveError};
  return {version:VERSION,reversal,paper:{...paper.summary(),revision:paperRevision,saveError:paperSaveError},directionReview:{...review.summary(),saveError:reviewSaveError},insight,zoneStudy:zoneSummary(),analysis:a,quote:displayQuote(quote,referenceQuote,market,now),lastQuoteAt:displayQuote(quote,referenceQuote,market,now)?.time??null,feed,market,event:ev,news:{...news,...ns,items:news.items.slice(0,8)},position:positionView(),settings,leadStudy:leadStudy.summary(),diagnostics:diagnosticDays[jstDay(now)]??null,diagnosticHistory:Object.values(diagnosticDays).sort((a,b)=>b.date.localeCompare(a.date)),stats:stats(journal.filter(x=>sameRules(x))),legacyStats:stats(journal.filter(x=>!sameRules(x))),forecastStats:forecastStats(),journalRevision,sessions:sessions(now),monitor:{...metrics,ruleReplay,settingsFault,studyErrors:leadStudy.errors,pushErrors:pushErrors.length,analysisAge:lastAnalysisAt?now-lastAnalysisAt:null,lastError:settingsFault||lastAnalysisError,uptime:Math.floor((now-started)/1000),freshAnalysis,liveTickAge:quote?Math.max(0,now-quote.time):null,lastStreamReceiveAge:lastStreamAt?now-lastStreamAt:null,referenceAge:referenceQuote?Math.max(0,now-referenceQuote.time):null,quoteSource:displayQuote(quote,referenceQuote,market,now)?.source??null,background:true,pushReady,subscriptions:subscriptions.length},serverTime:now};
 }
 function send(ws,msg){if(ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<500000)ws.send(JSON.stringify(msg))}
@@ -376,6 +377,7 @@ function acceptStreamQuote(q){
  if(distinct){
   updatePaper(()=>paper.advance(q,now));
   updateReversal(()=>reversalStudy.advance(q,now),true);
+  if(!analysisBusy&&paperWindow&&now-reversalStudy.lastMinute>=60000)samplePaperWindow();
   observeZones(q,now);
   if(liveQuoteReady(now)&&q.spread<=settings.maxSpread){reviewOutcome(q,now);turns.advance(q,now)}
  }
@@ -383,6 +385,7 @@ function acceptStreamQuote(q){
  tickPublisher.schedule();
 }
 async function closeMarket(reason){
+ paperWindow=null;
  reviewOutcome(null,Date.now(),true);
  updatePaper(()=>paper.interrupt('市場休場',Date.now()),false);
  updateReversal(()=>reversalStudy.interrupt('市場休場',Date.now()));
@@ -438,15 +441,31 @@ function reportFailure(error,phase){
  }
  invalidate(msg);recordDiagnostic(state);
 }
+// This cache cannot reach the strict state, real positions, journal or push.
+let paperWindow=null;
+function paperWindowLive(now){
+ return !!paperWindow&&refreshBlocked&&!settingsFault&&liveQuoteReady(now)&&quote.time<=now&&
+  now>=paperWindow.t&&now-paperWindow.t<45000&&barsCurrent(paperWindow.bars,now,0)&&quote.spread<=settings.maxSpread;
+}
+function samplePaperWindow(){
+ const now=Date.now();
+ if(!paperWindowLive(now))return;
+ try{
+  const bars=paperWindow.bars;
+  const a=analyzeMarket({bars,quote,settings,event:currentEvent(),news:newsState(),now,priceLive:true});
+  updatePaper(()=>paper.capture(a,now));
+  updateReversal(()=>reversalStudy.observe(a,bars,now),true);
+ }catch{metrics.reversalErrors=(metrics.reversalErrors||0)+1}
+}
 async function analyze(){
- if(analysisBusy)return;analysisBusy=true;const revision=settingsRevision;let phase='価格取得';
+ if(analysisBusy)return;analysisBusy=true;const revision=settingsRevision;let phase='価格取得',raw;
  try{
  if(weekend()){await closeMarket('週末休場（NY時間基準）');return}
  const q=await refreshReference();if(!q)return;
  phase='確定足取得';
  const now=Date.now();
  if(!barCache||now-barFetched>=90000||!barsCurrent(barCache,now,0)){
-  const raw=Object.fromEntries(await Promise.all(Object.keys(TF).map(async k=>{
+  raw=Object.fromEntries(await Promise.all(Object.keys(TF).map(async k=>{
    const url='https://biquote.io/api/USDJPY/ohlc?interval='+k+'&limit=';
    const extra=k==='5m'&&!!replayInput;
    let d;
@@ -467,14 +486,25 @@ async function analyze(){
   });
   barCache=Object.fromEntries(fetched);barFetched=Date.now();
  }
- refreshBlocked=false;referenceBlocked=false;
+ paperWindow=null;refreshBlocked=false;referenceBlocked=false;
  if(settingsRevision!==revision)rerun=true;
  await evaluateCached();
- }catch(e){refreshBlocked=true;referenceBlocked=phase==='価格取得';reportFailure(e,phase)}
+ }catch(e){
+  refreshBlocked=true;referenceBlocked=phase==='価格取得';paperWindow=null;
+  if(raw&&e.message?.startsWith('5m ')&&e.message.includes('欠落')){
+   try{
+    const t=Date.now(),bars=paperRolloverBars(raw,t,closures.history);
+    if(bars)paperWindow={bars,t};
+   }catch{/* an unverified gap still blocks all new observations */}
+  }
+  reportFailure(e,phase);
+  if(paperWindow)samplePaperWindow();
+ }
  finally{analysisBusy=false;if(rerun){rerun=false;void analyze()}}
 }
 async function evaluateCached(){
- if(evaluationBusy||market!=='open'||refreshBlocked||!barCache)return;
+ if(refreshBlocked){if(!analysisBusy)samplePaperWindow();return}
+ if(evaluationBusy||market!=='open'||!barCache)return;
  if(settingsFault){if(state.reasons?.[0]!==settingsFault)invalidate(settingsFault);return}
  evaluationBusy=true;
  try{
@@ -555,7 +585,7 @@ async function watchdog(){if(watchdogBusy)return;watchdogBusy=true;try{
  if(clients.size)tickPublisher.schedule();
  if(!feedConn&&market!=='closed')void startFeed();
  const now=Date.now();
- if(now-lastFeedDiagnostic>=60000){lastFeedDiagnostic=now;const shown=displayQuote(quote,referenceQuote,market,now);const age=q=>q?Math.max(0,Math.floor((now-q.time)/1000)):null;console.info('Price feed:',JSON.stringify({market,feed,source:shown?.source??null,displayAgeSeconds:age(shown),streamAgeSeconds:age(quote),referenceAgeSeconds:age(referenceQuote),live:liveQuoteReady(now),zoneLevels:analysisCurrent(now)&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,now)?[zoneMap.support.length,zoneMap.resistance.length]:null,zoneActive:zones.data.active.length,zoneDone:zones.data.rows.length,zoneErrors:metrics.zoneErrors||0,zoneStorage:!zoneSaveError&&!zones.error,strict:stats(journal.filter(sameRules)).total,paper:paperCounts(),reversalSamples:reversalStudy.data.recent.length,reversalLast:reversalStudy.sample?.t??null,reversalPredictions:reversalStudy.rows.length,reversalStorage:!reversalStudy.error&&!reversalSaveError,reversalErrors:metrics.reversalErrors||0,paperStorage:!paper.error&&!paperSaveError,reviewTotals:review.rows.length,reviewStorage:!review.error&&!reviewSaveError}))}
+ if(now-lastFeedDiagnostic>=60000){lastFeedDiagnostic=now;const shown=displayQuote(quote,referenceQuote,market,now);const age=q=>q?Math.max(0,Math.floor((now-q.time)/1000)):null;console.info('Price feed:',JSON.stringify({market,feed,source:shown?.source??null,displayAgeSeconds:age(shown),streamAgeSeconds:age(quote),referenceAgeSeconds:age(referenceQuote),live:liveQuoteReady(now),zoneLevels:analysisCurrent(now)&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,now)?[zoneMap.support.length,zoneMap.resistance.length]:null,zoneActive:zones.data.active.length,zoneDone:zones.data.rows.length,zoneErrors:metrics.zoneErrors||0,zoneStorage:!zoneSaveError&&!zones.error,strict:stats(journal.filter(sameRules)).total,paper:paperCounts(),paperOnlyWindow:!!paperWindow,reversalSamples:reversalStudy.data.recent.length,reversalLast:reversalStudy.sample?.t??null,reversalPredictions:reversalStudy.rows.length,reversalStorage:!reversalStudy.error&&!reversalSaveError,reversalErrors:metrics.reversalErrors||0,paperStorage:!paper.error&&!paperSaveError,reviewTotals:review.rows.length,reviewStorage:!review.error&&!reviewSaveError}))}
  if(market==='open'&&(!quote||Date.now()-quote.time>45000)&&state.ready)invalidate('リアルタイム価格更新が停止');
  await checkAlerts();
  }finally{watchdogBusy=false}
