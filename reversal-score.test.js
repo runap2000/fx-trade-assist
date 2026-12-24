@@ -141,3 +141,18 @@ test('feature learning is bounded and uses observed outcomes, independent of ran
  assert.deepEqual(fitWeights('sell',st,rows),next);
  assert(fitWeights('buy',r.data.study.buy,rows).weights[0]>fitWeights('buy',r.data.study.buy,[]).weights[0]);
 });
+test('forecast bands count original scores and only resolved outcomes, including forecast-only events',()=>{
+ const r=new ReversalStudy();
+ sample(r,0);sample(r,5,'sell',0,63);sample(r,10,'buy',63);
+ const x=r.summary(T(10),true);
+ assert.equal(x.forecasts.hits,2);
+ assert.equal(x.predictionOnly,1);assert.equal(x.paper.total,1);
+ assert.equal(x.bands.reduce((n,b)=>n+b.hits+b.misses,0),x.forecasts.closed);
+ assert.deepEqual(x.bands.find(b=>b.min===100),{min:100,hits:2,misses:0});
+ sample(r,15,'buy',0);sample(r,20,'buy',55);
+ assert.equal(r.summary(T(20),true).forecasts.pending,1);
+ r.interrupt('restart',T(21));
+ const end=r.summary(T(21),false);
+ assert.equal(end.forecasts.excluded,1);
+ assert.equal(end.bands.reduce((n,b)=>n+b.hits+b.misses,0),2);
+});

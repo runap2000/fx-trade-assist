@@ -1,7 +1,8 @@
 // Paper-only. Model inputs never depend on the order plan or on future bars.
-import {TF,round,settleTrade,stats} from './engine.js';
+import {TF,round,settleTrade} from './engine.js';
 import {reversalFlags} from './market-watch.js';
-import {simulationLevels} from './paper-trades.js';
+import {simulationLevels,paperStats} from './paper-trades.js';
+import {excludePaper} from './paper-continuity.js';
 
 const min=60000, m5=TF['5m'], horizon=TF['15m'], hour=TF['1h'];
 const sides=['buy','sell'], opposite=s=>s==='buy'?'sell':'buy';
@@ -79,7 +80,7 @@ export class ReversalStudy{
  interrupt(reason,t){
   for(const r of this.rows){
    if(r.forecast==='確認中'){r.forecast='集計外';r.reason=reason;this.touch()}
-   if(trading(r.trade)){Object.assign(r.trade,{result:'判定保留',resultReason:reason,closedAt:new Date(t).toISOString()});this.touch()}
+   if(trading(r.trade)){excludePaper(r.trade,reason,t);this.touch()}
   }
   this.clearWindow();this.lastTick=0;
  }
@@ -88,12 +89,15 @@ export class ReversalStudy{
  }
  advance(q,t){
   if(this.error||!validTick(q,t,45000)||q.time<this.lastTick)return;
-  if(this.latestTrade&&settleTrade(this.latestTrade,q,this.lastTick,t))this.touch();
+  const row=this.latestTrade;
+  if(row&&(this.continuity?this.continuity.advance(row,q,t,this.lastTick):settleTrade(row,q,this.lastTick,t)))this.touch();
   this.lastTick=q.time;
  }
  expire(t){
-  if(trading(this.latestTrade)&&this.lastTick&&t-this.lastTick>45000){
-   Object.assign(this.latestTrade,{result:'判定保留',resultReason:'価格が45秒超途切れたため順序不明',closedAt:new Date(t).toISOString()});this.touch();
+  if(this.continuity){
+   if(this.continuity.expire(this.latestTrade,t))this.touch();
+  }else if(trading(this.latestTrade)&&this.lastTick&&t-this.lastTick>45000){
+   excludePaper(this.latestTrade,'価格が45秒超途切れたため順序不明',t);this.touch();
   }
   if(this.lastBar&&start(t,m5)>this.lastBar+m5)this.missing();
  }
@@ -179,7 +183,7 @@ export class ReversalStudy{
   const skipped=trading(last)?'先の反転取引を監視中':last&&last.barKey===a.barKey?'同一15分足で開始済み':
    last&&last.settledTick===a.quote.time?'直前の決済と同じ価格時刻':!level?'値幅・価格の条件外':null;
   const trade=skipped?null:{...level,rule:'reversal'};
-  if(trade){this.latestTrade=trade;this.lastTick=trade.entryTick}
+  if(trade){this.continuity?.track(trade,a.quote);this.latestTrade=trade;this.lastTick=trade.entryTick}
   this.rows.unshift({t,side,...score,mid:a.quote.mid,forecast:'確認中',trade,skipped});
   if(this.rows.length>500)this.rows.pop();
   this.touch();
@@ -188,9 +192,15 @@ export class ReversalStudy{
   const sample=this.sample;
   const current=live&&sample&&t>=sample.t&&t-sample.t<90000&&start(sample.t,m5)===start(t,m5)?sample:null;
   const trades=this.rows.filter(r=>r.trade).map(r=>r.trade);
+  const bands=[70,80,90,100].map(min=>{
+   const set=this.rows.filter(r=>r.score>=min&&r.score<min+10);
+   const {hits,misses}=forecastStats(set);
+   return {min,hits,misses};
+  });
   return {error:this.error,revision:this.revision,threshold,current,
+   bands,predictionOnly:this.rows.length-trades.length,
    forecasts:forecastStats(this.rows),buy:forecastStats(this.rows.filter(r=>r.side==='buy')),
    sell:forecastStats(this.rows.filter(r=>r.side==='sell')),
-   latest:this.rows[0]??null,paper:{...stats(trades),latest:trades[0]??null}};
+   latest:this.rows[0]??null,paper:{...paperStats(trades),latest:trades[0]??null}};
  }
 }

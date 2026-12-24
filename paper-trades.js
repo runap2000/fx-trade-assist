@@ -2,6 +2,7 @@
 // order plan, a real position, a strict journal entry or a notification.
 import {VERSION,TF,round,settleTrade,stats} from './engine.js';
 import {directionOnly} from './comparison.js';
+import {excludePaper} from './paper-continuity.js';
 
 export const groups=['selected','aligned'];
 const open=r=>r?.result==='監視中';
@@ -16,8 +17,22 @@ function validRecord(r){
  if(sg*(r.takeProfit1-r.entry)<=0||sg*(r.entry-r.stopLoss)<=0)return false;
  return open(r)||r.result==='判定保留'||(['勝ち','負け'].includes(r.result)&&Number.isFinite(r.pips)&&positive(r.exitPrice));
 }
-function exclude(row,reason,t){
- Object.assign(row,{result:'判定保留',resultReason:reason,closedAt:new Date(t).toISOString()});
+export function paperStats(items){
+ const reasons={};
+ let verifiedTrades=0,verifiedGaps=0;
+ for(const r of items){
+  if(Number.isSafeInteger(r.verifiedGaps)&&r.verifiedGaps>0){
+   verifiedTrades++;verifiedGaps+=r.verifiedGaps;
+  }
+  if(r.result!=='判定保留')continue;
+  const reason=r.resultReason||'';
+  const label=/再起動/.test(reason)?'再起動':/休場/.test(reason)?'休場':
+   /同一時刻|価格順序不明/.test(reason)?'同時到達':/24時間/.test(reason)?'24時間超':
+   /45秒|価格監視の中断/.test(reason)?'価格の空白（旧版）':/3分超/.test(reason)?'3分超の空白':
+   /取得できず/.test(reason)?'履歴取得失敗':/照合できず/.test(reason)?'履歴不一致':'その他';
+  reasons[label]=(reasons[label]||0)+1;
+ }
+ return {...stats(items),reasons,verifiedTrades,verifiedGaps};
 }
 
 // Fix both prices at the first eligible observation. Use the same ATR
@@ -58,7 +73,9 @@ export class PaperTrades{
    // or on a quote used to settle the preceding position.
    const last=this.rows.find(r=>r.rule===rule);
    if(open(last)||last?.barKey===levels.barKey||last?.settledTick===levels.entryTick)continue;
-   this.rows.unshift({...levels,rule});this.changed=true;
+   const row={...levels,rule};
+   this.continuity?.track(row,a.quote);
+   this.rows.unshift(row);this.changed=true;
   }
   if(this.changed){
    this.lastTick=levels.entryTick;
@@ -69,23 +86,27 @@ export class PaperTrades{
   if(this.error||!validTick(q,t)||q.time<this.lastTick)return;
   for(const r of this.rows){
    if(!open(r)&&r.settledTick!==q.time)continue;
-   if(settleTrade(r,q,this.lastTick,t))this.changed=true;
+   if(this.continuity?this.continuity.advance(r,q,t,this.lastTick):settleTrade(r,q,this.lastTick,t))this.changed=true;
   }
   this.lastTick=q.time;
  }
  interrupt(reason,t){
   for(const r of this.rows)if(open(r)){
-   exclude(r,reason,t);this.changed=true;
+   excludePaper(r,reason,t);this.changed=true;
   }
  }
  expire(t){
+  if(this.continuity){
+   for(const r of this.rows)if(open(r)&&this.continuity.expire(r,t))this.changed=true;
+   return;
+  }
   if(this.lastTick&&t-this.lastTick>45000)this.interrupt('価格が45秒超途切れたため順序不明',t);
  }
  summary(){
   const out={error:this.error};
   for(const rule of groups){
    const items=this.rows.filter(r=>r.rule===rule);
-   out[rule]={...stats(items),latest:items[0]??null};
+   out[rule]={...paperStats(items),latest:items[0]??null};
   }
   return out;
  }

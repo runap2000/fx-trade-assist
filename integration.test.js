@@ -27,7 +27,7 @@ const msg=[], warn=console.warn, log=console.log,err=console.error;
 let S;
 try{
 await fs.mkdir(dir);
-for(const file of ['engine.js','reversal-score.js','paper-trades.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','session-gaps.js','comparison.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+for(const file of ['engine.js','reversal-score.js','paper-trades.js','paper-continuity.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','session-gaps.js','comparison.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
 await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
 Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-local-fixture'});
 let serverCode=await fs.readFile(join(root,'server.js'),'utf8');
@@ -49,6 +49,7 @@ state=d.a; quote=d.q; barCache=d.bars; barFetched=d.barFetched??Date.now(); mark
 }
 export function readBack(){return {journal,position,settings,state,metrics,forecasts}}
 export function setForecasts(a){forecasts=a}
+export {simulationResults,reportSimulations};
 export function close(){tickPublisher.cancel();server.closeAllConnections();server.close()}
 export {server,snapshot,snapshotReady,broadcastTick,refreshFallback,leadZones,acceptStreamQuote,evaluateCached,refreshCalendar,refreshNews,currentEvent,positionView,analyze,newsState,updateJournal};
 `;
@@ -177,6 +178,45 @@ await t.test('unmet reward gate starts paper tracking only, distinct stream tick
   assert.equal(after.snapshot().paper.selected.wins,1);
   assert.equal(after.snapshot().stats.total,0);
  }finally{clock=now;process.env.DATA_DIR=dir;live?.close();after?.close()}
+});
+await t.test('gap recovery runs only for paper trades, persists a historical loss and logs aggregates only',async()=>{
+ const folder=await fs.mkdtemp(join(tmp,'paper-gap-'));process.env.DATA_DIR=folder;
+ const prior=globalThis.fetch;let live,after;
+ try{
+  clock=now;
+  live=await import(pathToFileURL(join(tmp,'local.mjs'))+'?paper-gap');
+  const stream={...q2,provider:'example'};
+  live.setup({a:next,q:stream,bars:f.bars});
+  await live.evaluateCached();
+  const start=live.snapshot().paper.selected.latest;
+  assert.equal(start.result,'監視中');
+  const stop=q(start.stopLoss-.01,start.stopLoss,clock+48000);
+  const resumed=q(start.takeProfit1,start.takeProfit1+.01,clock+65000);
+  let calls=0;
+  globalThis.fetch=async url=>{
+   calls++;
+   assert.match(url,/USDJPY\/history\?count=300$/);
+   return Response.json([stream,stop,resumed].map(x=>({
+    symbol:'USDJPY',source:'example',timestamp:x.time,bid:x.bid,ask:x.ask
+   })));
+  };
+  clock=resumed.time;
+  live.acceptStreamQuote({...resumed,provider:'example'});
+  assert.equal(live.snapshot().paper.selected.latest.reviewing,'配信履歴を照合中');
+  await new Promise(r=>setImmediate(r));await live.flushWrites();
+  const d=live.simulationResults();assert.equal(calls,1);assert.equal(d.selected.losses,1);
+  assert.equal(d.aligned.verifiedGaps,1);assert.equal(d.continuity.verified,2);
+  assert.equal(live.readBack().journal.length,0);assert.equal(live.snapshot().stats.total,0);
+  assert.deepEqual(live.captures,[]);assert.equal(live.snapshot().analysis.plan,null);
+  live.reportSimulations();
+  const line=msg.findLast(x=>x.startsWith('Simulation results:'));
+  assert.deepEqual(JSON.parse(line.slice(line.indexOf('{'))),d);
+  assert.doesNotMatch(line,/entry|bid|ask|stopLoss|takeProfit|password|position|subscription|provider|price|token/i);
+  after=await import(pathToFileURL(join(tmp,'local.mjs'))+'?paper-gap-restore');
+  const restored=after.snapshot().paper.aligned;
+  assert.equal(restored.losses,1);assert.equal(restored.latest.exitPrice,stop.bid);
+  assert.equal(restored.latest.verifiedGaps,1);
+ }finally{clock=now;globalThis.fetch=prior;process.env.DATA_DIR=dir;live?.close();after?.close()}
 });
 await t.test('live score opens an independent sell, stores both outcomes and reloads the history safely',async()=>{
  const folder=await fs.mkdtemp(join(tmp,'reverse-'));process.env.DATA_DIR=folder;
@@ -332,7 +372,7 @@ test('cold startup replays saved observations with only the usual quote and cand
  let S;
  try{
   await fs.mkdir(dir);
-  for(const file of ['engine.js','reversal-score.js','paper-trades.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','comparison.js','session-gaps.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+  for(const file of ['engine.js','reversal-score.js','paper-trades.js','paper-continuity.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','comparison.js','session-gaps.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
   await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
   Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-compare-fixture'});
   const src=await fs.readFile(join(root,'server.js'),'utf8');

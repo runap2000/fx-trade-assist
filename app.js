@@ -201,11 +201,18 @@ function renderNews(d){const n=d.news||{};set('newsStatus',n.known?'取得 '+tim
 function renderPosition(p){latestPosition=p;pill('positionState',p?(p.side==='buy'?'買い保有':'売り保有'):'未登録',p?'ok':'neutral');notice('positionView',p?(fresh()?p.action:'最新価格未確認・取引アプリで確認'):'取引アプリで約定した内容を記録できます。',p?.action?.includes('警戒')||p?.action?.includes('到達'));const root=$('positionNumbers');root.replaceChildren();if(p){if(p.atrPending)root.append(el('div','muted','空欄のSL・TPは計算待ち、または入力済み価格との順序を確認してください。'));for(const [name,value] of [['現在価格',fresh()?fmt(p.current):'---'],['約定価格',fmt(p.entry)],['値幅',fresh()&&num(p.pips)?fmt(p.pips,1)+' pips':'---'],['概算損益',fresh()&&num(p.estimatedPnl)?p.estimatedPnl.toLocaleString()+' 円':'---'],['登録SL',fmt(p.stopLoss)],['TP1 / TP2',fmt(p.takeProfit1)+' / '+fmt(p.takeProfit2)],['利益保護の目安',fresh()?fmt(p.protect):'---'],['数量',fmt(p.quantity,1)+' Lot']]){const node=el('div','',name);node.append(el('b','',value));root.append(node)}}if(!posDirty){$('posSide').value=p?.side||'buy';for(const [id,key] of [['posEntry','entry'],['qty','quantity'],['posSL','stopLoss'],['posTP1','takeProfit1'],['posTP2','takeProfit2']])$(id).value=p?.[key]??'';loadedPos=true}}
 const paperLabels={selected:'9条件での模擬取引',aligned:'比較用・3つの時間足が一致'};
 const outcomeColor=r=>r.result==='勝ち'?'green':r.result==='負け'?'red':'amber';
+function paperNotes(root,x){
+ const reasons=Object.entries(x.reasons||{}).map(([k,n])=>k+' '+n+'件');
+ if(reasons.length)root.append(el('small','','集計外の理由　'+reasons.join(' ／ ')));
+ if(x.verifiedTrades)root.append(el('small','','配信履歴で照合できた取引 '+x.verifiedTrades+'件（空白 '+x.verifiedGaps+'回）'));
+}
 function paperItem(r,history=false){
  const item=el('div',history?'record':'trade-info'),title=el('div','statusline');
  title.append(el('b','',dir(r.side)+'　'+(history?(r.rule==='selected'?'9条件':'時間足一致'):'直近の記録')),
   el('b',outcomeColor(r),r.result+(num(r.pips)?'　'+signedPips(r.pips):'')));
  item.append(title,el('small','',time(r.time)+' 開始'),el('p','','開始 '+fmt(r.entry)+'　利確 '+fmt(r.takeProfit1)+'　損切り '+fmt(r.stopLoss)));
+ if(r.reviewing&&r.result==='監視中')item.append(el('small','amber',r.reviewing+'。順序を確認するまで勝敗は未確定です。'));
+ if(r.verifiedGaps)item.append(el('small','','履歴照合済み '+r.verifiedGaps+'回'));
  if(r.closedAt)item.append(el('small','',time(r.closedAt)+'　'+r.resultReason+(num(r.exitPrice)?'　'+fmt(r.exitPrice):'')));
  return item;
 }
@@ -257,18 +264,23 @@ function renderRsResults(d){
   p.hidden=true;set('rsJump','確認する ›');return;
  }
  p.hidden=false;
- set('rsJump',x.wins+'勝 '+x.losses+'敗'+(x.pending?'・監視中':'')+' ›');
+ set('rsJump',f.closed?f.hits+' / '+f.closed+'件的中 ›':f.pending?'確認中 '+f.pending+'件 ›':'記録待ち ›');
  root.append(el('b','','15分以内の転換　'+rsRate(f.rate)),el('p','',f.hits+'件的中　'+f.misses+'件不成立　'+f.pending+'件確認中'),
   el('small','','集計外 '+f.excluded+'件'+(num(f.lead)?'　的中時は平均'+fmt(f.lead,1)+'分前に予測':'')));
  for(const [s,,color] of rsSides){
   const a=r[s];
   root.append(el('div',color,dir(s)+'への転換　'+a.hits+' / '+a.closed+'件的中　'+rsRate(a.rate)));
  }
+ const bands=(r.bands||[]).filter(b=>b.hits+b.misses>0);
+ if(bands.length)root.append(el('small','','予測時の点数別（的中 / 確定）'),
+  ...bands.map(b=>el('small','',(b.min===100?'100':b.min+'〜'+(b.min+9))+'点　'+b.hits+' / '+(b.hits+b.misses)+'件')));
  const last=r.latest;
  if(last)root.append(el('small','','最新 '+time(last.t)+'　'+dir(last.side)+' '+last.score+'点　'+last.forecast+(last.skipped?' ／ 予測のみ・'+last.skipped:'')));
  else root.append(el('small','','5分足の逆方向が70点以上になると予測を記録します。'));
  p.append(el('b','','反転の模擬取引　'+rsRate(x.winRate)),el('p','',x.wins+'勝　'+x.losses+'敗　監視中 '+x.pending+'件'),
   el('small','','集計外 '+x.excluded+'件'+(num(x.netPips)?'　合計 '+signedPips(x.netPips):'')));
+ if(r.predictionOnly)p.append(el('small','','別に '+r.predictionOnly+'件は、先行取引の監視中などで予測のみです。'));
+ paperNotes(p,x);
  if(x.latest)p.append(paperItem(x.latest));
  else p.append(el('small','','新規予測の発生時に自動で開始します。先に利確に届くと勝ち、損切りに届くと負けです。'));
  if($('rsHistory').open||$('rsDetails').open)void loadRs();
@@ -287,10 +299,12 @@ async function loadRs(){
   if(d.error)throw Error('保存記録の読み取りに失敗しました。');
   const root=$('rsFactors'),rows=$('rsRows');
   root.replaceChildren();rows.replaceChildren();
-  rsRow(root,'個別の的中 / 確定',el('span','green','買い'),el('span','red','売り'));
+  rsRow(root,'的中 / 確定・平均先行時間',el('span','green','買い'),el('span','red','売り'));
   for(let i=0;i<rsNames.length;i++){
    rsRow(root,rsNames[i],...rsSides.map(([s])=>{
-    const a=d.study[s][i];return el('span','',a.hits+'/'+a.n);
+    const a=d.study[s][i],cell=el('span','',a.hits+'/'+a.n);
+    if(a.hits&&num(a.lead))cell.append(el('small','muted',fmt(a.lead/a.hits,1)+'分前'));
+    return cell;
    }));
   }
   if(!d.rows.length)rows.append(el('p','muted','まだ反転の予測記録がありません。'));
@@ -312,7 +326,7 @@ $('rsExport').onclick=async()=>{
  try{
   const d=await api('/api/reversal-study');
   if(d.error)throw Error('保存記録を読み取れません。');
-  const keys=['time','side','mid','score','delta5m','heldMinutes','flags','weights','adjustment','forecast','leadMinutes','reason','entry','takeProfit1','stopLoss','result','exitPrice','pips','closedAt','resultReason'];
+  const keys=['time','side','mid','score','delta5m','heldMinutes','flags','weights','adjustment','forecast','leadMinutes','reason','entry','takeProfit1','stopLoss','result','exitPrice','pips','closedAt','resultReason','verifiedGaps','reviewing'];
   const rows=d.rows.map(r=>({...r.trade,time:new Date(r.t).toISOString(),side:r.side,mid:r.mid,score:r.score,delta5m:r.delta,heldMinutes:r.held,
    flags:rsNames.slice(0,6).filter((_,i)=>r.mask&(1<<i)).join(' / '),weights:r.weights.join(' / '),adjustment:r.adjustment,
    forecast:r.forecast,leadMinutes:num(r.lead)?fmt(r.lead,2):'',reason:r.reason,resultReason:r.trade?.resultReason||r.skipped}));
@@ -351,13 +365,14 @@ function renderPaper(d){
   const root=$(id),x=p?.[key];root.replaceChildren();
   if(!x||p.error)continue;
   const title=el('div','statusline');
-  const status=x.pending?dir(x.latest.side)+'を監視中':d.market==='closed'?'休場':x.total?'次の条件待ち':'成立待ち';
+  const status=x.pending?x.latest.reviewing||dir(x.latest.side)+'を監視中':d.market==='closed'?'休場':x.total?'次の条件待ち':'成立待ち';
   title.append(el('b','',paperLabels[key]),el('span','pill '+(x.pending?'warn':'neutral'),status));
   const grid=el('div','summary-grid');
   for(const [label,value,cls] of [['勝ち',x.wins,'green'],['負け',x.losses,'red'],['勝率',num(x.winRate)?fmt(x.winRate,1)+'%':'未確定','']]){
    const cell=el('div','');cell.append(el('label','',label),el('b',cls,value));grid.append(cell);
   }
   root.append(title,grid,el('small','','確定 '+x.closed+'件　監視中 '+x.pending+'件　集計外 '+x.excluded+'件'+(num(x.netPips)?'　合計 '+signedPips(x.netPips):'')));
+  paperNotes(root,x);
   if(x.latest)root.append(paperItem(x.latest));
   else root.append(el('p','muted',key==='selected'?'時間足・スコア・安全条件がそろうと自動で開始します。':'5分・15分・1時間足の方向がそろうと自動で開始します。'));
  }
@@ -613,7 +628,7 @@ $('logout').onclick=async()=>{try{loggingOut=true;await api('/api/logout',{});if
 $('clearJournal').onclick=async()=>{if(!confirm('厳格モードの履歴を削除しますか？ 旧版と比較用の模擬記録は残ります。'))return;try{await api('/api/journal/clear',{confirm:'CLEAR'});journalRevision=-1;toast('厳格モードの履歴を消去しました')}catch(e){toast(e.message)}};
 $('exportJournal').onclick=()=>exportTrades(false);
 $('exportPaper').onclick=()=>exportTrades(true);
-async function exportTrades(paper){try{const d=await api(paper?'/api/paper-trades':'/api/journal');if(d.error)throw Error('模擬履歴を読み取れません');const keys=[...(paper?['rule']:[]),'version','time','signal','side','entry','stopLoss','takeProfit1','takeProfit2','result','exitPrice','pips','closedAt','resultReason'];downloadCsv(d.items,keys,paper?'paper':'journal');}catch(e){toast(e.message)}};
+async function exportTrades(paper){try{const d=await api(paper?'/api/paper-trades':'/api/journal');if(d.error)throw Error('模擬履歴を読み取れません');const keys=[...(paper?['rule']:[]),'version','time','signal','side','entry','stopLoss','takeProfit1','takeProfit2','result','exitPrice','pips','closedAt','resultReason',...(paper?['verifiedGaps','reviewing']:[])];downloadCsv(d.items,keys,paper?'paper':'journal');}catch(e){toast(e.message)}};
 function downloadCsv(items,keys,kind){const cell=v=>{let s=String(v??'');if(/^[=+@\-]/.test(s)&&!/^-[0-9.]+$/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};const csv='\ufeff'+[keys.join(','),...items.map(r=>keys.map(k=>cell(r[k])).join(','))].join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})),a=el('a');a.href=url;a.download='FX_TRADE_ASSIST_'+kind+'_'+new Date(now()+9*3600000).toISOString().slice(0,10)+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 let previousDisplay='';
 setInterval(()=>{

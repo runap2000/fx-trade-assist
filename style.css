@@ -94,3 +94,5 @@
 .rs-row>span:not(:first-child){text-align:right}
 #rsOutcomes p{margin:6px 0}
 @media(max-width:355px){.rs-box{padding:9px}.rs-row{grid-template-columns:minmax(0,1fr) repeat(2,43px)}#reversalScore{padding:12px}}
+#rsFactors .rs-row span{overflow-wrap:anywhere}
+#rsFactors .rs-row small{display:block;font-size:10px}

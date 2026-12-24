@@ -2,12 +2,12 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.3.1</title>
-<link rel="stylesheet" href="/style.css?v=631"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
-<script src="/app.js?v=631" defer></script>
+<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.3.2</title>
+<link rel="stylesheet" href="/style.css?v=632"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
+<script src="/app.js?v=632" defer></script>
 </head>
 <body>
-<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.3.1</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
+<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.3.2</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
 <main>
 <section class="quote"><div class="quote-top"><span class="eyebrow">米ドル / 日本円</span><span id="connection" class="pill warn">接続確認中</span></div><div id="price" class="price">---.---</div><div class="quote-meta"><span>Bid <b id="bid">---</b></span><span>Ask <b id="ask">---</b></span><span>Spread <b id="spread">---</b></span></div><small id="freshness" class="muted">有効な価格を待っています</small></section>
 <section id="decision" class="decision wait" aria-live="polite"><div class="decision-top"><span class="eyebrow">いまの総合判断</span><span id="modeLabel" class="pill neutral">厳格モード</span></div><div class="decision-title"><span id="signalIcon" class="signal-icon">—</span><h1 id="signal">データ確認中</h1></div><p id="decisionReason">判定条件を確認しています。</p><div class="statusline"><span>条件一致</span><b id="passed">-- / --</b></div><div class="progress" aria-hidden="true"><div id="progressFill"></div></div><small class="muted">条件の一致数であり、予測勝率ではありません。</small>
@@ -29,6 +29,7 @@
   <div id="rsWeights"></div>
   <p class="muted">明るい数字が加点中の項目です。方向別に30件以上の結果がある項目から、反転までの時間と空振りを考慮して配点を補正します。模擬取引の勝敗も対象項目ごとに30件から反映します。</p>
   <p class="muted">基本点が5分で20点以上上昇した場合と、70点以上が5分以上続いた場合の成績も個別に記録し、それぞれ最大±3点を補正します。</p>
+  <p class="muted">下の表は70点未満も含めた項目別の検証です。的中したときに平均何分前から反応していたかを示します。</p>
   <div id="rsFactors"></div>
  </details>
  <a href="#rsResults" class="paper-jump"><span>反転予測の成績</span><b id="rsJump">確認する ›</b></a>
@@ -108,7 +109,8 @@
   <p>9条件ではさらにEMAの向き、同方向5点以上・反対0点、反転警戒・指標・ニュース・資金条件を確認します。値位置、押し目や戻りの反応、目標値幅と損益比は問いません。</p>
   <p>開始時の15分足ATR14の2倍を利確幅、1.5倍を損切り幅に固定。買いはAskからBid、売りはBidからAskで、到達した配信価格を使います。約定時の滑りや手数料は含みません。</p>
   <p>各条件で同時に1件、同じ15分足では1回まで。2条件で同じ場面を記録するため合算しません。直近500件を保存し、勝率は勝ち数を勝敗確定数で割って計算します。</p>
-  <p>同時刻に両方に到達、45秒超の欠測、休場、再起動、24時間超過は集計外です。模擬結果は売買通知・注文目安・実際の損益に反映しません。</p>
+  <p>反転予測を含む3方式では、45秒を超えて価格が更新されない場合、最大3分まで待ちます。更新前後の時刻・売値・買値が配信履歴と一致した場合だけ、履歴の順に判定します。</p>
+  <p>3分超の空白、照合失敗、同時刻の両方到達、休場、再起動、24時間超過は集計外です。模擬結果は売買通知・注文目安・実際の損益に反映しません。</p>
  </details>
 </section>
 <section class="card"><div class="section-head"><h2>厳格モードの成績</h2><span class="pill neutral">v6.0.2 以降</span></div><div class="statusline"><b>12条件すべて一致</b><span id="strictState" class="pill neutral">集計中</span></div>
@@ -133,6 +135,6 @@
 </section>
 <section class="card" id="settingsCard"><div class="section-head"><h2>資金・取引条件の設定</h2><span class="pill neutral">手動管理</span></div><form id="riskForm" class="form"><label>口座資金（円）<input id="balance" type="number" min="1000" step="100" required></label><label>利用可能証拠金（円）<input id="available" type="number" min="0" step="100" required></label><label>1回の許容損失（円）<input id="limit" type="number" min="100" step="100" required></label><label>最低目標（pips）<input id="minTarget" type="number" min="5" max="200" step="1" required></label><label>最大目標（pips）<input id="maxTarget" type="number" min="5" max="200" step="1" required></label><label>スプレッド上限（円）<input id="maxSpread" type="number" min="0.001" max="0.2" step="0.001" required></label><label>滑り余裕（円）<input id="slippage" type="number" min="0" max="0.2" step="0.001" required></label><label>証拠金の予備率（%）<input id="marginReserve" type="number" min="10" max="90" step="1" required></label><button type="submit" class="primary full">設定を保存・再判定</button></form><p id="riskNote" class="muted">LINE FXの取引単位1,000通貨、証拠金率4%で参考上限を算出。利用可能証拠金は手動で最新値を入力してください。</p></section>
 <section class="card"><h2>通知と接続</h2><div class="buttons"><button id="soundToggle">通知音：OFF</button><button id="soundTest">音テスト</button><button id="pushToggle">スマホ通知：設定</button><button id="pushTest">通知テスト</button><button id="reconnect">手動再接続</button><button id="logout">ログアウト</button></div><button type="button" id="zoneToggle" disabled>反転候補への接近通知　OFF</button><p id="zoneHelp" class="muted">スマホ通知を登録すると、この端末で接近通知を選べます。</p><div id="monitor" class="muted">サーバー監視状態を確認中</div></section>
-<footer>FX TRADE ASSIST v6.3.1 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
+<footer>FX TRADE ASSIST v6.3.2 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
 </main><div id="toast" role="status" hidden></div>
 </body></html>

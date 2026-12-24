@@ -1,6 +1,6 @@
 import {verifiedPause} from './session-gaps.js';
 /** Pure, deterministic market analysis; no API or order execution. All prices JPY. */
-export const VERSION='6.3.1';
+export const VERSION='6.3.2';
 export const PIP=.01;
 export const TF={'5m':300000,'15m':900000,'1h':3600000};
 export const DEFAULTS={balance:50000,available:50000,limit:500,minTarget:30,maxTarget:50,maxSpread:.03,slippage:.01,marginReserve:.5};
@@ -267,12 +267,12 @@ export function evaluateTrade(row,q,now=Date.now()){
 }
 // Apply one observed quote in feed order. If the same provider time later
 // shows the opposite exit as well, withdraw the provisional win/loss.
-export function settleTrade(row,q,previousTick,now=Date.now()){
+export function settleTrade(row,q,previousTick,now=Date.now(),verifiedPaperHistory=false){
  const active=row.result==='監視中';
  if(!active&&(row.settledTick!==q.time||!['勝ち','負け'].includes(row.result)))return false;
  const start=row.entryTick??timestamp(row.time);
  if(!Number.isFinite(start)||q.time<start||q.time<previousTick)return false;
- const gap=q.time-Math.max(start,previousTick||0)>45000;
+ const gap=q.time-Math.max(start,previousTick||0)>45000&&!(verifiedPaperHistory&&['selected','aligned','reversal'].includes(row.rule));
  const update=active&&gap
   ?{result:'判定保留',resultReason:'価格監視の中断・順序未確認',closedAt:new Date(now).toISOString()}
   :evaluateTrade(active?row:{...row,result:'監視中'},q,now);

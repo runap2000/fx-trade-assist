@@ -16,6 +16,7 @@ import {addComparison,replayRules,DirectionReview} from './comparison.js';
 import {TurnReview} from './turn-review.js';
 import {ReversalStudy} from './reversal-score.js';
 import {PaperTrades} from './paper-trades.js';
+import {PaperContinuity} from './paper-continuity.js';
 import {makeMap,ZoneStudy,usableMap,eligibleForZoneAlert} from './chappy.js';
 const notifyReversal=reversalNotifier();
 const ROOT=path.dirname(fileURLToPath(import.meta.url)),DIR=process.env.DATA_DIR||'/data',PORT=Number(process.env.PORT||8080);
@@ -47,7 +48,7 @@ try{
 let journal=arr(await read('signal-journal.json',[])).slice(0,500),position=await read('position.json',{side:'none'}),forecasts=arr(await read('forecast-history.json',[])).slice(0,1000),subscriptions=arr(await read('subscriptions.json',[]));
 if(!position||!['buy','sell','none'].includes(position.side))position={side:'none'};
 // Previous rules are not directly comparable; preserve historical results and exclude any unobserved open simulation.
-const sameRules=x=>['6.0.2','6.0.3','6.1.0','6.2.0','6.3.0',VERSION].includes(x.version);
+const sameRules=x=>['6.0.2','6.0.3','6.1.0','6.2.0','6.3.0','6.3.1',VERSION].includes(x.version);
 let migration=false;
 for(const row of journal)if(row.result==='監視中'){Object.assign(row,{result:'判定保留',resultReason:'サーバー再起動／更新中の価格順序が不明',closedAt:new Date().toISOString()});migration=true}
 if(migration)await write('signal-journal.json',journal);
@@ -148,6 +149,14 @@ if(Array.isArray(cachedCalendar?.events)&&Number.isFinite(cachedCalendar.updated
 }
 const clients=new Set(),horizons=[['15m',900000],['1h',3600000],['4h',14400000]];
 const getJSON=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(timeout)});if(!r.ok)throw Error('配信サービス HTTP '+r.status);return r.json()};
+const paperContinuity=new PaperContinuity(
+ ()=>getJSON('https://biquote.io/api/USDJPY/history?count=300',8000),
+ row=>{
+  if(row.rule==='reversal')updateReversal(()=>reversalStudy.touch(),true);
+  else updatePaper(()=>{paper.changed=true});
+ });
+paper.continuity=paperContinuity;
+reversalStudy.continuity=paperContinuity;
 const closures=closureTracker(await read('provider-closures-v603.json',[]));
 // Independent observational study. No new market requests or credentials.
 const zoneFile='zone-study-v1.json';
@@ -226,7 +235,7 @@ function leadZones(row){
  return [z.buy?[z.buy.low,z.buy.high]:null,z.sell?[z.sell.low,z.sell.high]:null];
 }
 const sampleLead=()=>leadStudy.sample(getJSON,()=>market==='open'&&!weekend(),Date.now,leadZones).catch(e=>console.error('Lead study unexpected:',e.message));
-const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.3.1'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
+const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.3.2'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
 const nyParts=(now=Date.now())=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
 const weekend=weekendClosed;
 function sessions(now=Date.now()){return [['東京','Asia/Tokyo',9,18],['シドニー','Australia/Sydney',8,17],['ロンドン','Europe/London',8,17],['ニューヨーク','America/New_York',8,17]].map(([name,tz,open,close])=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));return {name,open:!weekend(now)&&!['Sat','Sun'].includes(p.weekday)&&Number(p.hour)>=open&&Number(p.hour)<close,local:p.hour+':'+p.minute}})}
@@ -560,7 +569,7 @@ async function startFeed(){
  if(feedBusy||feedConn||market==='closed'||weekend()||Date.now()-lastFeedAttempt<30000)return;feedBusy=true;lastFeedAttempt=Date.now();
  const conn=new HubConnectionBuilder().withUrl('https://biquote.io/hubs/tick',{transport:HttpTransportType.WebSockets,skipNegotiation:true}).withAutomaticReconnect([2000,5000,15000,30000]).configureLogging(LogLevel.Warning).build();feedConn=conn;
  conn.on('ReceiveSubscriptionState',()=>{});
- conn.on('ReceiveTick',raw=>{if(feedConn!==conn||raw?.symbol!=='USDJPY'||market!=='open'||Date.now()-restQuoteAt>120000||raw.timestamp==null&&raw.lastQuoteAt==null)return;const q=validQuote(raw,Date.now());if(q)acceptStreamQuote(q)});
+ conn.on('ReceiveTick',raw=>{if(feedConn!==conn||raw?.symbol!=='USDJPY'||market!=='open'||Date.now()-restQuoteAt>120000||raw.timestamp==null&&raw.lastQuoteAt==null)return;const q=validQuote(raw,Date.now());if(q){q.provider=raw.source;acceptStreamQuote(q)}});
  conn.onreconnecting(()=>{if(feedConn===conn){feed='reconnecting';lastStreamAt=0;broadcastState()}});
  conn.onreconnected(async()=>{if(feedConn!==conn)return;lastFeedAttempt=Date.now();feed='subscribed';try{await conn.invoke('Subscribe',['USDJPY']);broadcastState()}catch{if(feedConn===conn)await stopFeed()}});
  conn.onclose(()=>{if(feedConn===conn){feedConn=null;feed='disconnected';lastStreamAt=0;broadcastState()}});
@@ -570,6 +579,25 @@ function paperCounts(){
  const {selected,aligned}=paper.summary();
  const counts=({wins,losses,pending,excluded})=>({wins,losses,pending,excluded});
  return {selected:counts(selected),aligned:counts(aligned)};
+}
+// Aggregate simulation data only. No account details, prices or order levels.
+function simulationResults(){
+ const {selected,aligned}=paper.summary(),r=reversalStudy.summary(Date.now(),false);
+ const result=({total,wins,losses,pending,excluded,netPips,reasons,verifiedTrades,verifiedGaps})=>
+  ({total,wins,losses,pending,excluded,netPips,reasons,verifiedTrades,verifiedGaps});
+ return {version:VERSION,selected:result(selected),aligned:result(aligned),reversal:result(r.paper),
+  forecast:r.forecasts,buy:r.buy,sell:r.sell,bands:r.bands,predictionOnly:r.predictionOnly,
+  continuity:{...paperContinuity.counts},readError:paper.error||reversalStudy.error,
+  writeError:paperSaveError||reversalSaveError};
+}
+let lastSimulationReport='',lastStudyReport='';
+function reportSimulations(){
+ const result=JSON.stringify(simulationResults());
+ if(result!==lastSimulationReport){console.info('Simulation results:',result);lastSimulationReport=result}
+ // Same feature order as the score panel. Only resolved trials enter these counts.
+ const totals=JSON.stringify(Object.fromEntries(['buy','sell'].map(side=>[side,
+  reversalStudy.data.study[side].map(x=>[x.hits,x.n,x.hits?round(x.lead/x.hits,1):null])])));
+ if(totals!==lastStudyReport){console.info('Reversal factors:',totals);lastStudyReport=totals}
 }
 let watchdogBusy=false,lastFeedDiagnostic=0;
 async function watchdog(){if(watchdogBusy)return;watchdogBusy=true;try{
@@ -585,7 +613,7 @@ async function watchdog(){if(watchdogBusy)return;watchdogBusy=true;try{
  if(clients.size)tickPublisher.schedule();
  if(!feedConn&&market!=='closed')void startFeed();
  const now=Date.now();
- if(now-lastFeedDiagnostic>=60000){lastFeedDiagnostic=now;const shown=displayQuote(quote,referenceQuote,market,now);const age=q=>q?Math.max(0,Math.floor((now-q.time)/1000)):null;console.info('Price feed:',JSON.stringify({market,feed,source:shown?.source??null,displayAgeSeconds:age(shown),streamAgeSeconds:age(quote),referenceAgeSeconds:age(referenceQuote),live:liveQuoteReady(now),zoneLevels:analysisCurrent(now)&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,now)?[zoneMap.support.length,zoneMap.resistance.length]:null,zoneActive:zones.data.active.length,zoneDone:zones.data.rows.length,zoneErrors:metrics.zoneErrors||0,zoneStorage:!zoneSaveError&&!zones.error,strict:stats(journal.filter(sameRules)).total,paper:paperCounts(),paperOnlyWindow:!!paperWindow,reversalSamples:reversalStudy.data.recent.length,reversalLast:reversalStudy.sample?.t??null,reversalPredictions:reversalStudy.rows.length,reversalStorage:!reversalStudy.error&&!reversalSaveError,reversalErrors:metrics.reversalErrors||0,paperStorage:!paper.error&&!paperSaveError,reviewTotals:review.rows.length,reviewStorage:!review.error&&!reviewSaveError}))}
+ if(now-lastFeedDiagnostic>=60000){lastFeedDiagnostic=now;reportSimulations();const shown=displayQuote(quote,referenceQuote,market,now);const age=q=>q?Math.max(0,Math.floor((now-q.time)/1000)):null;console.info('Price feed:',JSON.stringify({market,feed,source:shown?.source??null,displayAgeSeconds:age(shown),streamAgeSeconds:age(quote),referenceAgeSeconds:age(referenceQuote),live:liveQuoteReady(now),zoneLevels:analysisCurrent(now)&&quote.spread<=settings.maxSpread&&usableMap(zoneMap,now)?[zoneMap.support.length,zoneMap.resistance.length]:null,zoneActive:zones.data.active.length,zoneDone:zones.data.rows.length,zoneErrors:metrics.zoneErrors||0,zoneStorage:!zoneSaveError&&!zones.error,strict:stats(journal.filter(sameRules)).total,paper:paperCounts(),paperOnlyWindow:!!paperWindow,reversalSamples:reversalStudy.data.recent.length,reversalLast:reversalStudy.sample?.t??null,reversalPredictions:reversalStudy.rows.length,reversalStorage:!reversalStudy.error&&!reversalSaveError,reversalErrors:metrics.reversalErrors||0,paperStorage:!paper.error&&!paperSaveError,reviewTotals:review.rows.length,reviewStorage:!review.error&&!reviewSaveError}))}
  if(market==='open'&&(!quote||Date.now()-quote.time>45000)&&state.ready)invalidate('リアルタイム価格更新が停止');
  await checkAlerts();
  }finally{watchdogBusy=false}
@@ -678,6 +706,7 @@ const wss=new WebSocketServer({noServer:true,maxPayload:4096});
 server.on('upgrade',(req,socket,head)=>{if(req.url!=='/stream'||!authorized(req)||!sameOrigin(req)){socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');return socket.destroy()}wss.handleUpgrade(req,socket,head,ws=>wss.emit('connection',ws,req))});
 wss.on('connection',ws=>{clients.add(ws);send(ws,{type:'snapshot',data:snapshot()});ws.on('error',()=>clients.delete(ws));ws.on('close',()=>clients.delete(ws));});
 savePaper();saveReversal();
+reportSimulations();
 server.listen(PORT,'0.0.0.0',()=>console.log('FX TRADE ASSIST v'+VERSION+' listening on '+PORT+(authReady?'':'; APP_PASSWORD required')));
 if(process.env.FX_OFFLINE_TEST!=='1'){
  void refreshCalendar();void refreshNews();void analyze();void startFeed();
