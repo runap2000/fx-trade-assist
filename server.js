@@ -48,7 +48,7 @@ try{
 let journal=arr(await read('signal-journal.json',[])).slice(0,500),position=await read('position.json',{side:'none'}),forecasts=arr(await read('forecast-history.json',[])).slice(0,1000),subscriptions=arr(await read('subscriptions.json',[]));
 if(!position||!['buy','sell','none'].includes(position.side))position={side:'none'};
 // Previous rules are not directly comparable; preserve historical results and exclude any unobserved open simulation.
-const sameRules=x=>['6.0.2','6.0.3','6.1.0','6.2.0','6.3.0','6.3.1','6.3.2',VERSION].includes(x.version);
+const sameRules=x=>['6.0.2','6.0.3','6.1.0','6.2.0','6.3.0','6.3.1','6.3.2','6.4.0',VERSION].includes(x.version);
 let migration=false;
 for(const row of journal)if(row.result==='監視中'){Object.assign(row,{result:'判定保留',resultReason:'サーバー再起動／更新中の価格順序が不明',closedAt:new Date().toISOString()});migration=true}
 if(migration)await write('signal-journal.json',journal);
@@ -91,7 +91,9 @@ const reversalStudy=new ReversalStudy(await fs.readFile(path.join(DIR,reversalFi
  .then(JSON.parse).catch(e=>e.code==='ENOENT'?undefined:null));
 let reversalSaveError=false,reversalSaving=false,reversalRetry=0;
 if(reversalStudy.error)console.warn('Saved reversal scores unreadable; preserving source file');
-if(reversalStudy.stages.error)console.warn('Saved sell stages unreadable; preserving original records');
+for(const [side,tracker] of Object.entries(reversalStudy.stages)){
+ if(tracker.error)console.warn('Saved '+side+' stages unreadable; preserving original records');
+}
 function saveReversal(){
  if(!reversalStudy.changed||reversalStudy.error||reversalSaving||Date.now()<reversalRetry)return;
  reversalStudy.changed=false;reversalSaving=true;
@@ -236,7 +238,7 @@ function leadZones(row){
  return [z.buy?[z.buy.low,z.buy.high]:null,z.sell?[z.sell.low,z.sell.high]:null];
 }
 const sampleLead=()=>leadStudy.sample(getJSON,()=>market==='open'&&!weekend(),Date.now,leadZones).catch(e=>console.error('Lead study unexpected:',e.message));
-const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.4.0'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
+const getText=async(url,timeout=10000)=>{metrics.requests++;const r=await fetch(url,{signal:AbortSignal.timeout(timeout),headers:{'user-agent':'FX-TRADE-ASSIST/6.5.0'}});if(!r.ok)throw Error('ニュース HTTP '+r.status);return r.text()};
 const nyParts=(now=Date.now())=>Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));
 const weekend=weekendClosed;
 function sessions(now=Date.now()){return [['東京','Asia/Tokyo',9,18],['シドニー','Australia/Sydney',8,17],['ロンドン','Europe/London',8,17],['ニューヨーク','America/New_York',8,17]].map(([name,tz,open,close])=>{const p=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:tz,weekday:'short',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(now)).map(p=>[p.type,p.value]));return {name,open:!weekend(now)&&!['Sat','Sun'].includes(p.weekday)&&Number(p.hour)>=open&&Number(p.hour)<close,local:p.hour+':'+p.minute}})}
@@ -587,7 +589,8 @@ function simulationResults(){
  const result=({total,wins,losses,pending,excluded,netPips,reasons,verifiedTrades,verifiedGaps})=>
   ({total,wins,losses,pending,excluded,netPips,reasons,verifiedTrades,verifiedGaps});
  return {version:VERSION,selected:result(selected),aligned:result(aligned),reversal:result(r.paper),
-  forecast:r.forecasts,buy:r.buy,sell:r.sell,bands:r.bands,predictionOnly:r.predictionOnly,sellStages:r.sellStages,
+  forecast:r.forecasts,buy:r.buy,sell:r.sell,bands:r.bands,predictionOnly:r.predictionOnly,
+  buyStages:r.buyStages,sellStages:r.sellStages,
   continuity:{...paperContinuity.counts},readError:paper.error||reversalStudy.error,
   writeError:paperSaveError||reversalSaveError};
 }
@@ -657,9 +660,10 @@ const server=http.createServer(async(req,res)=>{
  if(req.method==='GET'&&route==='/api/turn-review')return respond(res,200,{live:turns.report(),saved:pastTurns});
  if(req.method==='GET'&&route==='/api/reversal-study'){
   const view=u.searchParams.get('view'),{rows,study,recent}=reversalStudy.data;
-  if(view==='sell-stages'||view==='sell-export'){
-   const stages=reversalStudy.stages;
-   return respond(res,200,{rows:view==='sell-stages'?stages.rows.slice(0,50):stages.rows,total:stages.rows.length,
+  const stageView=/^(buy|sell)-(stages|export)$/.exec(view);
+  if(stageView){
+   const [,side,scope]=stageView,stages=reversalStudy.stages[side];
+   return respond(res,200,{side,rows:scope==='stages'?stages.rows.slice(0,50):stages.rows,total:stages.rows.length,
     error:reversalStudy.error||stages.error,saveError:reversalSaveError});
   }
   return respond(res,200,{rows:view==='study'?[]:view==='history'?rows.slice(0,50):rows,study,recent:view?undefined:recent,total:rows.length,

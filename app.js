@@ -226,107 +226,124 @@ function rsRow(root,name,x,y){
  const r=el('div','rs-row');
  r.append(el('span','',name),x,y);root.append(r);
 }
-const sellColors=['黄','オレンジ','赤'];
-const sellLabels=['基本点70点以上が5分継続','現在値が5分足EMA20を下抜け','5分足終値が直前3本の安値を下抜け'];
-const sellClock=t=>time(t).split(' ').at(-1);
-const sellRatio=x=>x>1&&x<1.0005?'1超':x>.5&&x<.5005?'0.5超':fmt(x,3);
-const sellLevel=r=>r.red?3:r.ratio<=1?2:1;
-const sellFlags=mask=>sellLabels.filter((_,i)=>mask&(1<<i));
-function renderSellWatch(z,wait,expired,error){
- const w=z?.sellWatch,win=w?.window,checks=$('sellChecks');
- const level=!w||expired||error?0:w.level;
- $('sellWatch').className='sell-watch sell-level-'+level;
- checks.replaceChildren();set('sellTiming','');set('sellMetrics','');
+const stageColors=['黄','オレンジ','赤'];
+const stageNames=['','黄・反転の兆し','オレンジ・反転警戒','赤・反転強警戒'];
+const stageChecks={
+ buy:['基本点70点以上が5分継続','現在値が5分足EMA20を上抜け','5分足終値が直前3本の高値を上抜け'],
+ sell:['基本点70点以上が5分継続','現在値が5分足EMA20を下抜け','5分足終値が直前3本の安値を下抜け']
+};
+const stageClock=t=>time(t).split(' ').at(-1);
+const stageRatio=x=>x>1&&x<1.0005?'1超':x>.5&&x<.5005?'0.5超':fmt(x,3);
+const stageLevel=r=>r.red?3:r.ratio<=1?2:1;
+const stageFlags=(side,mask)=>stageChecks[side].filter((_,i)=>mask&(1<<i));
+const redTiming=r=>!r.red?'':r.red.t===r.t?'初回から赤★':'途中から赤';
+function renderStageWatch(side,z,wait,t,error){
+ const w=z?.[side+'Watch'],win=w?.window,checks=$(side+'Checks'),labels=stageChecks[side];
+ const expired=t>=win?.deadline,eligible=z?.eligible===side;
+ const level=!w||!eligible||expired||error?0:w.level;
+ $(side+'Watch').className='stage-side rs-'+side+' level-'+level;
+ checks.replaceChildren();set(side+'Timing','');set(side+'Metrics','');
  if(error||!w){
-  set('sellState',error?'記録停止':wait);
-  if(error)set('sellMetrics','売り反転の保存履歴を読み取れません。');
-  sellLabels.forEach(label=>checks.append(el('p','muted','—　'+label)));
-  return;
+  set(side+'State',error?'記録停止':wait);
+  if(error)set(side+'Metrics',dir(side)+'反転の保存履歴を読み取れません。');
+  labels.forEach(label=>checks.append(el('p','muted','—　'+label)));
+  return 0;
  }
- const label=expired?'判定待ち':level?['','黄・条件成立','オレンジ・早期警戒','赤・警戒強化'][level]:
-  z.eligible!=='sell'?'買い方向待ち':w.on?'再点灯待ち':'条件待ち';
- set('sellState',label);
- set('sellMetrics','成立 '+sellFlags(w.mask).length+' / 3　EMA間隔 ÷ ATR　'+sellRatio(w.ratio));
+ const first=level===3&&win&&win.redAt===win.t;
+ const label=expired?'判定待ち':first?'赤★・初回から強警戒':level?stageNames[level]:
+  !eligible?'待機中':w.on?'再点灯待ち':'条件待ち';
+ set(side+'State',label);
+ if(eligible)set(side+'Metrics','成立 '+stageFlags(side,w.mask).length+' / 3　EMA間隔 ÷ ATR　'+stageRatio(w.ratio));
  if(win){
-  const marks=['初回 '+sellClock(win.t),win.redAt?'赤 '+sellClock(win.redAt):'', '期限 '+sellClock(win.deadline)];
-  set('sellTiming',marks.filter(Boolean).join('　')+(win.ratio>1?'　初回が1倍超のため黄のみ':''));
- }else if(w.on)set('sellTiming','同じ条件の連続点灯や15分以内の再点灯は重複して数えません。');
- sellLabels.forEach((label,i)=>{
+  const marks=['初回 '+stageClock(win.t),win.redAt&&win.redAt!==win.t?'赤 '+stageClock(win.redAt):'', '期限 '+stageClock(win.deadline)];
+  set(side+'Timing',marks.filter(Boolean).join('　')+(win.ratio>1?'　初回が1倍超のため黄のみ':''));
+ }else if(eligible&&w.on)set(side+'Timing','連続点灯や15分以内の再点灯は重複して数えません。');
+ labels.forEach((label,i)=>{
   const row=el('div','statusline'),pass=w.mask&(1<<i);
   row.append(el('span','',label),el(pass?'strong':'span',pass?'':'muted',pass?'成立':'未成立'));checks.append(row);
  });
- checks.append(el('p','muted','売り基本点 '+z.sell.raw+'点'+(z.sell.rawHeld>=0?'（'+z.sell.rawHeld+'分継続）':'')+' ／ 勢い・継続の補正前'),
-  el('p','muted','5分足のEMA間隔 '+fmt(w.gap*100,2)+' pips ／ ATR '+fmt(w.atr5*100,2)+' pips'));
+ const score=z[side];
+ checks.append(el('p','muted',dir(side)+'基本点 '+score.raw+'点'+(score.rawHeld>=0?'（'+score.rawHeld+'分継続）':'')+' ／ 勢い・継続の補正前'));
+ if(eligible)checks.append(el('p','muted','5分足のEMA間隔 '+fmt(w.gap*100,2)+' pips ／ ATR '+fmt(w.atr5*100,2)+' pips'));
+ return level;
 }
-let stageHistoryKey='',stageLoading=false;
-function renderSellStats(r){
- const root=$('sellStats'),s=r?.sellStages;
+function renderStageStats(side,r){
+ const root=$(side+'Stats'),s=r?.[side+'Stages'];
  root.replaceChildren();
  if(!s||s.error||r.error){
-  root.append(el('p','muted',s?.error||r?.error?'売り反転の記録を読み取れません。':'集計待ち'));return;
+  root.append(el('p','muted',s?.error||r?.error?dir(side)+'反転の記録を読み取れません。':'集計待ち'));return;
  }
  const table=el('table'),head=el('thead'),header=el('tr'),body=el('tbody');
  for(const name of ['警戒度','的中 / 確定','的中率','平均先行'])header.append(el('th','',name));
  head.append(header);
- for(const [i,a] of [s.yellow,s.orange,s.red].entries()){
-  const tr=el('tr','stage-'+(i+1));
-  tr.append(el('th','',sellColors[i]),el('td','',a.hits+' / '+a.closed),el('td','',num(a.rate)?rsRate(a.rate):'—'),
+ const groups=[[1,'黄',s.yellow],[2,'オレンジ',s.orange],[3,'赤 全体',s.red],
+  [3,'★ 初回から',s.initialRed],[3,'途中から',s.laterRed]];
+ for(const [level,title,a] of groups){
+  if(!a)continue;
+  const tr=el('tr','stage-'+level+(level===3&&a!==s.red?' red-detail':''));
+  tr.append(el('th','',title),el('td','',a.hits+' / '+a.closed),el('td','',num(a.rate)?rsRate(a.rate):'—'),
    el('td','',num(a.lead)?fmt(a.lead,1)+'分':'—'));body.append(tr);
  }
  table.append(head,body);root.append(table);
  const y=s.yellow;
- root.append(el('small','',y.closed+y.pending+y.excluded?'初回の記録　確認中 '+y.pending+'件 ／ 集計外 '+y.excluded+'件':'更新後の初回記録を待っています。'));
- if($('sellHistory').open)void loadStageHistory();
+ root.append(el('small','',y.closed+y.pending+y.excluded?'初回の記録　確認中 '+y.pending+'件 ／ 集計外 '+y.excluded+'件':'初回の記録を待っています。'));
+ if($(side+'History').open)void loadStageHistory(side);
 }
-async function sellRecords(view){
- const d=await api('/api/reversal-study?view='+view);
- if(d.error)throw Error('売り反転の記録を読み取れません。');
+async function stageRecords(side,scope){
+ const d=await api('/api/reversal-study?view='+side+'-'+scope);
+ if(d.error||d.side&&d.side!==side||!Array.isArray(d.rows)||(!d.side&&side==='buy'))throw Error(dir(side)+'反転の記録を読み取れません。');
  return d;
 }
-async function loadStageHistory(){
- const key=JSON.stringify(latest?.reversal?.sellStages);
- if(!key||stageLoading||stageHistoryKey===key||!$('sellHistory').open)return;
- stageLoading=true;
- const root=$('sellRows');
+const stageHistory={buy:{},sell:{}};
+const stageKey=side=>JSON.stringify(latest?.reversal?.[side+'Stages']);
+async function loadStageHistory(side){
+ const state=stageHistory[side],key=stageKey(side);
+ if(!key||state.loading||state.key===key||!$(side+'History').open)return;
+ state.loading=true;
+ const root=$(side+'Rows');
  try{
-  const {rows,total}=await sellRecords('sell-stages');
+  const {rows,total}=await stageRecords(side,'stages');
   root.replaceChildren();
   if(!rows.length)root.append(el('small','','まだ記録がありません。'));
   for(const r of rows){
-   const item=el('div','record'),stage=sellLevel(r);
-   item.append(el('b','stage-'+stage,sellColors[stage-1]+'まで到達　'+r.forecast),
-    el('small','','初回 '+time(r.t)+'　間隔 ÷ ATR '+sellRatio(r.ratio)),
-    el('small','',sellFlags(r.mask).join(' ／ ')));
-   if(r.red)item.append(el('small','','赤 '+sellClock(r.red.t)+'　間隔 ÷ ATR '+sellRatio(r.red.ratio)));
-   item.append(el('small','',r.reason||(r.turnAt?'売り転換 '+sellClock(r.turnAt):'期限 '+sellClock(r.t+900000))));
+   const item=el('div','record'),stage=stageLevel(r);
+   item.append(el('b','stage-'+stage,(redTiming(r)||stageColors[stage-1]+'まで到達')+'　'+r.forecast),
+    el('small','','初回 '+time(r.t)+'　間隔 ÷ ATR '+stageRatio(r.ratio)),
+    el('small','',stageFlags(side,r.mask).join(' ／ ')));
+   if(r.red)item.append(el('small','','赤 '+stageClock(r.red.t)+'　間隔 ÷ ATR '+stageRatio(r.red.ratio)));
+   item.append(el('small','',r.reason||(r.turnAt?dir(side)+'転換 '+stageClock(r.turnAt):'期限 '+stageClock(r.t+900000))));
    root.append(item);
   }
   if(total>rows.length)root.append(el('small','','最新50件を表示中。全件はCSVで確認できます。'));
-  stageHistoryKey=key;
+  state.key=key;
  }catch(e){root.replaceChildren();root.append(el('small','',e.message))}
- finally{stageLoading=false;if(key!==JSON.stringify(latest?.reversal?.sellStages))void loadStageHistory()}
+ finally{state.loading=false;if(key!==stageKey(side))void loadStageHistory(side)}
 }
-$('sellHistory').addEventListener('toggle',loadStageHistory);
-$('sellExport').onclick=async()=>{
+async function exportStageHistory(side){
  try{
-  const d=await sellRecords('sell-export');
+  const d=await stageRecords(side,'export');
   const stamp=t=>t?new Date(t).toISOString():'';
   const items=d.rows.map(r=>({
-   startUTC:stamp(r.t),deadlineUTC:stamp(r.t+900000),highestStage:sellColors[sellLevel(r)-1],
-   initialFlags:sellFlags(r.mask).join(' / '),baseScore:r.raw,heldMinutes:Math.max(0,r.rawHeld),initialRatio:r.ratio,
+   startUTC:stamp(r.t),deadlineUTC:stamp(r.t+900000),highestStage:stageColors[stageLevel(r)-1],
+   initialFlags:stageFlags(side,r.mask).join(' / '),baseScore:r.raw,heldMinutes:Math.max(0,r.rawHeld),initialRatio:r.ratio,
    orangeUTC:r.ratio<=1?stamp(r.t):'',redUTC:stamp(r.red?.t),redRatio:r.red?.ratio,
-   redFlags:r.red?sellFlags(r.red.mask).join(' / '):'',forecast:r.forecast,turnUTC:stamp(r.turnAt),
-   leadMinutes:r.turnAt?fmt((r.turnAt-r.t)/60000,2):'',redLeadMinutes:r.turnAt&&r.red?fmt((r.turnAt-r.red.t)/60000,2):'',reason:r.reason
+   redFlags:r.red?stageFlags(side,r.red.mask).join(' / '):'',forecast:r.forecast,turnUTC:stamp(r.turnAt),
+   leadMinutes:r.turnAt?fmt((r.turnAt-r.t)/60000,2):'',redLeadMinutes:r.turnAt&&r.red?fmt((r.turnAt-r.red.t)/60000,2):'',reason:r.reason,
+   side,redTiming:redTiming(r)
   }));
-  if(!items.length)return toast('売り反転の記録はまだありません。');
-  downloadCsv(items,Object.keys(items[0]),'sell_stages');
+  if(!items.length)return toast(dir(side)+'反転の記録はまだありません。');
+  downloadCsv(items,Object.keys(items[0]),side+'_stages');
  }catch(e){toast(e.message)}
-};
+}
+for(const [side] of rsSides){
+ $(side+'History').addEventListener('toggle',()=>loadStageHistory(side));
+ $(side+'Export').onclick=()=>exportStageHistory(side);
+}
 function renderReversal(valid){
  const r=latest?.reversal,c=r?.current,t=now();
  const z=valid&&c&&t>=c.t&&t-c.t<90000&&Math.floor(t/300000)===Math.floor(c.t/300000)?c:null;
- const expired=t>=z?.sellWatch?.window?.deadline;
- const key=[z?.t,r?.revision,expired,!!r?.sellStages?.error,latest?.market,!!r?.paperOnly,!!r?.error,!!r?.saveError].join('|');
+ const expired=rsSides.map(([side])=>t>=z?.[side+'Watch']?.window?.deadline);
+ const key=[z?.t,r?.revision,...expired,!!r?.buyStages?.error,!!r?.sellStages?.error,latest?.market,!!r?.paperOnly,!!r?.error,!!r?.saveError].join('|');
  if(key===rsDrawn)return;
  rsDrawn=key;
  const error=r?.error?'反転予測の履歴を読み取れず、新規記録を停止中です。':r?.saveError?'反転予測の保存を再試行中です。':'';
@@ -339,7 +356,8 @@ function renderReversal(valid){
  }
  const target=z?.eligible,active=target&&z[target].score>=r.threshold;
  const wait=latest?.market==='closed'?'市場休場':'有効な価格と確定足を確認中';
- renderSellWatch(z,wait,expired,r?.error||r?.sellStages?.error);
+ const levels=rsSides.map(([side])=>renderStageWatch(side,z,wait,t,r?.error||r?.[side+'Stages']?.error));
+ $('stageScale').className='stage-scale level-'+Math.max(...levels);
  const text=!z?wait:!target?'直近の5分足の方向を確認中':dir(target)+'への反転を検証中　'+(active?'70点以上':'70点まであと'+(r.threshold-z[target].score)+'点');
  notice('rsStatus',text,!!active);
  set('rsTime',(z&&r?.paperOnly?'15分足と照合済み。模擬検証のみ稼働中。':'')+(z?time(z.t).split(' ').at(-1)+' 観測 ／ ':'')+'毎分更新。点数は勝率ではありません。');
@@ -355,7 +373,7 @@ function renderReversal(valid){
  rsRow(root,'勢い・継続の補正',...rsSides.map(([s])=>el('span','',rsChange(z[s].adjustment))));
 }
 function renderRsResults(d){
- renderSellStats(d.reversal);
+ for(const [side] of rsSides)renderStageStats(side,d.reversal);
  const r=d.reversal,root=$('rsOutcomes'),p=$('rsPaper'),x=r?.paper,f=r?.forecasts;
  root.replaceChildren();p.replaceChildren();
  if(!x||!f||r.error){
@@ -654,7 +672,7 @@ function connect(){
  connectAt=Date.now();
  try{sock=new WebSocket(p+'//'+location.host+'/stream')}catch{lostSocket(ws);return}
  ws=sock;
- sock.onopen=()=>{if(ws!==sock)return;journalRevision=-1;paperLoaded='';rsLoaded='';rsDrawn='';stageHistoryKey='';previousCandidate=null;previousReversal=null};
+ sock.onopen=()=>{if(ws!==sock)return;journalRevision=-1;paperLoaded='';rsLoaded='';rsDrawn='';stageHistory.buy.key=stageHistory.sell.key='';previousCandidate=null;previousReversal=null};
  sock.onmessage=e=>{if(ws!==sock)return;try{const msg=JSON.parse(e.data);if(msg.type==='snapshot'&&msg.data?.analysis){
    connected=true;tries=0;statsDue=Date.now()+5000;applySnapshot(msg.data);
   }if(msg.type==='tick'&&connected){

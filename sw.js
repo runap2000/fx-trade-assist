@@ -1,5 +1,5 @@
-const CACHE='fx-assist-v6.4.0-sell-stages';
-self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/style.css?v=640','/app.js?v=640','/icon.png','/icon-512.png','/icon.png?v=20261221','/icon-512.png?v=20261221','/icon-maskable.png?v=20261221b','/manifest.webmanifest'])))});
+const CACHE='fx-assist-v6.5.0-reversal-stages';
+self.addEventListener('install',e=>{self.skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(['/style.css?v=650','/app.js?v=650','/icon.png','/icon-512.png','/icon.png?v=20261221','/icon-512.png?v=20261221','/icon-maskable.png?v=20261221b','/manifest.webmanifest'])))});
 self.addEventListener('activate',e=>e.waitUntil((async()=>{for(const key of await caches.keys())if(key.startsWith('fx-assist-')&&key!==CACHE)await caches.delete(key);await self.clients.claim()})()));
 // Never cache authenticated documents, quotes, API responses, or orders.
 self.addEventListener('fetch',e=>{const u=new URL(e.request.url);if(e.request.method==='GET'&&u.origin===location.origin&&['/style.css','/app.js','/icon.png','/icon-512.png','/icon-maskable.png','/manifest.webmanifest'].includes(u.pathname))e.respondWith(fetch(e.request).then(r=>{if(r.ok){const copy=r.clone();caches.open(CACHE).then(c=>c.put(e.request,copy))}return r}).catch(async()=>await caches.match(e.request)||Response.error()))});

@@ -97,30 +97,36 @@
 #rsFactors .rs-row span{overflow-wrap:anywhere}
 #rsFactors .rs-row small{display:block;font-size:10px}
 
-/* Independent, read-only sell reversal panel */
-.sell-watch{margin-top:13px;padding:12px;border-radius:13px;background:#0b1c27;--accent:#b4c8d6;font-size:13px}
-.sell-head{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
-.sell-head h3,#sellResultsTitle{margin:0;font-size:14px}
-.sell-head b{color:var(--accent);font-size:13px}
-.sell-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:10px 0}
-.stage-1,.sell-level-1{--accent:#ffe169}
-.stage-2,.sell-level-2{--accent:#ffa452}
-.stage-3,.sell-level-3{--accent:#ff7e86}
-.sell-steps span{text-align:center;padding:6px 0;border:1px solid #324955;background:#142a37;color:#bcd0db;border-radius:8px;font-weight:700;font-size:12px}
-.sell-steps span::before{display:inline-block;content:'';background:var(--accent);border-radius:100%;width:7px;height:7px;margin:0 4px 1px 0}
-.sell-steps small{display:block;color:inherit;font-size:11px;font-weight:500}
-.sell-level-1 .stage-1,.sell-level-2 .stage-2,.sell-level-3 .stage-3{background:var(--accent);border-color:var(--accent);color:#121f29}
-.sell-watch .sell-steps span::before{box-shadow:0 0 0 1px #0b1c2733}
-.sell-level-1 .stage-1::before,.sell-level-2 .stage-2::before,.sell-level-3 .stage-3::before{background:currentColor}
-#sellMetrics,#sellTiming{line-height:1.7}
-#sellChecks .statusline{flex-wrap:wrap;font-size:12px;margin:6px 0}
-#sellChecks strong{color:var(--green)}
-.sell-watch details,.sell-watch .paper-jump{margin-top:8px;padding-top:8px}
-#sellResults{scroll-margin-top:12px}
-#sellStats table{width:100%;border-collapse:collapse;font-size:12px;text-align:right;margin:8px 0}
-#sellStats th,#sellStats td{padding:6px 0;border-bottom:1px solid var(--line)}
-#sellStats thead th{color:var(--muted);font-weight:500;font-size:11px}
-#sellStats tr th:first-child{text-align:left;color:var(--accent,var(--muted))}
-#sellRows{max-height:400px;overflow:auto;margin-top:8px}
-#sellRows b{color:var(--accent)}
-@media(max-width:355px){.sell-watch,#sellResults{padding:9px}#sellMetrics,#sellStats table{font-size:11px}}
+/* Current reversal warning and separate results for each direction */
+#stagePanel{margin-top:13px;padding:12px;border-radius:13px;background:#0b1c27;font-size:13px}
+.stage-head,.stage-links{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}
+.stage-head h3,.stage-results h4{margin:0;font-size:14px}
+.stage-head small{font-size:11px;color:#c3d4e0}
+.stage-side{border-top:1px solid var(--line);padding:9px 0 7px;line-height:1.65}
+.stage-side h4{color:var(--rs);margin:0;font-size:13px}
+.stage-head b{color:var(--accent,#b4c8d6);font-size:13px}
+.stage-scale{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:10px 0}
+.stage-1,.stage-side.level-1{--accent:#ffe169}
+.stage-2,.stage-side.level-2{--accent:#ffa452}
+.stage-3,.stage-side.level-3{--accent:#ff7e86}
+.stage-scale span{text-align:center;padding:6px 0;border:1px solid #324955;background:#142a37;color:#bcd0db;border-radius:8px;font-weight:700;font-size:12px}
+.stage-scale span::before{display:inline-block;content:'';background:var(--accent);border-radius:100%;width:7px;height:7px;margin:0 4px 1px 0}
+.stage-scale small{display:block;color:inherit;font-size:11px;font-weight:500}
+.stage-scale.level-1 .stage-1,.stage-scale.level-2 .stage-2,.stage-scale.level-3 .stage-3{background:var(--accent);border-color:var(--accent);color:#121f29}
+.stage-scale.level-1 .stage-1::before,.stage-scale.level-2 .stage-2::before,.stage-scale.level-3 .stage-3::before{background:currentColor}
+#stagePanel details h4{margin:12px 0 5px}
+#stagePanel details{border-top:1px solid var(--line);margin:0;padding:8px 0 0}
+#stagePanel .muted,.stage-side>div:not(:first-child){font-size:12px}
+.stage-checks .statusline{flex-wrap:wrap;font-size:12px;margin:6px 0}
+.stage-checks strong{color:var(--green)}
+.stage-links{gap:12px}
+.stage-links .paper-jump{flex:1;justify-content:center;margin-top:8px;padding:9px 0;font-size:13px}
+.stage-results{scroll-margin-top:12px}
+.stage-results table{width:100%;border-collapse:collapse;font-size:12px;text-align:right;margin:8px 0;font-variant-numeric:tabular-nums}
+.stage-results th,.stage-results td{padding:6px 0;border-bottom:1px solid var(--line)}
+.stage-results thead th{color:var(--muted);font-weight:500;font-size:11px}
+.stage-results tr th:first-child{text-align:left;color:var(--accent,var(--muted))}
+.stage-results .red-detail th:first-child{padding-left:7px;font-size:11px;font-weight:500}
+.stage-rows{max-height:400px;overflow:auto;margin-top:8px}
+.stage-rows b{color:var(--accent)}
+@media(max-width:355px){#stagePanel,.stage-results{padding:9px}.stage-results table,.stage-side>div:not(:first-child){font-size:11px}.stage-head b{font-size:12px}}

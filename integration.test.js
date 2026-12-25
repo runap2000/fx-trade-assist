@@ -246,34 +246,39 @@ await t.test('live score opens an independent sell, stores both outcomes and rel
   await restored.flushWrites();assert.equal(JSON.parse(await fs.readFile(file,'utf8')).rows[0].forecast,'集計外');
  }finally{clock=now;process.env.DATA_DIR=dir;live?.close();restored?.close()}
 });
-await t.test('sell watch persists independently, preserves prior journal totals and never adds an order',async()=>{
+for(const side of ['buy','sell'])await t.test(side+' watch persists independently, preserves prior journal totals and never adds an order',async()=>{
+ const up=side==='buy',other=up?'sell':'buy',sign=up?-1:1,store=side+'Windows';
  const folder=await fs.mkdtemp(join(tmp,'stages-'));process.env.DATA_DIR=folder;
  let live,restored;
  try{
   clock=now;
-  live=await import(pathToFileURL(join(tmp,'local.mjs'))+'?stages');
+  live=await import(pathToFileURL(join(tmp,'local.mjs'))+'?stages-'+side);
   const bars=Object.fromEntries(Object.entries(TF).map(([tf,dt])=>[tf,Array.from({length:105},(_,i)=>{
-   const c=160+i*.0005;return {time:base-dt*(105-i),open:c-.0005,high:c+.008,low:c-.015,close:c};
+   const c=160+sign*i*.0005;return {time:base-dt*(105-i),open:c-sign*.0005,high:c+(up?.015:.008),low:c-(up?.008:.015),close:c};
   })]));
-  const b=bars['5m'],c=b.at(-1).close,prior={...row,version:'6.3.2',result:'勝ち',pips:2};
+  const b=bars['5m'],c=b.at(-1).close,prior={...row,version:up?'6.4.0':'6.3.2',result:'勝ち',pips:2};
   live.setup({a:next,q:q(c-.003,c+.003,clock),bars,journal:[prior]});
   await live.evaluateCached();
-  clock+=TF['5m'];b.push({time:base,open:c,high:c+.008,low:c-.045,close:c-.04});
-  live.setup({a:next,q:q(c-.043,c-.037,clock),bars});
+  clock+=TF['5m'];const close=c-sign*.04;
+  b.push({time:base,open:c,high:c+(up?.045:.008),low:c-(up?.008:.045),close});
+  live.setup({a:next,q:q(close-.003,close+.003,clock),bars});
   await live.evaluateCached();await live.flushWrites();
   const d=live.snapshot();
-  assert.equal(d.reversal.current.sellWatch.level,3);assert.equal(d.reversal.sellStages.red.pending,1);
+  const watch=d.reversal.current[side+'Watch'],stats=d.reversal[side+'Stages'];
+  assert.equal(watch.level,3);assert.equal(watch.window.redAt,watch.window.t);
+  assert.equal(stats.red.pending,1);assert.equal(stats.initialRed.pending,1);assert.equal(stats.laterRed.pending,0);
+  assert.equal(d.reversal.current[other+'Watch'].level,0);assert.equal(d.reversal[other+'Stages'].yellow.pending,0);
   assert.equal(d.analysis.plan,null);assert.equal(d.stats.wins,1);assert.equal(d.legacyStats.total,0);
   // Same two advisory alerts as v6.3.2. The new red stage must not add a third.
   assert.deepEqual(live.captures.map(x=>[x.kind,x.title]),[
-   ['reversal','反転警戒'],['reversal','FX TRADE ASSIST 下降反転警戒強化']
+   ['reversal','反転警戒'],['reversal','FX TRADE ASSIST '+(up?'上昇':'下降')+'反転警戒強化']
   ]);
   const file=join(folder,'reversal-scores-v1.json');
-  assert.equal(JSON.parse(await fs.readFile(file,'utf8')).sellWindows[0].red.t,clock);
-  restored=await import(pathToFileURL(join(tmp,'local.mjs'))+'?stages2');
-  const stats=restored.snapshot().reversal.sellStages;
-  assert.equal(stats.red.excluded,1);assert.equal(stats.yellow.closed,0);
-  await restored.flushWrites();assert.equal(JSON.parse(await fs.readFile(file,'utf8')).sellWindows[0].forecast,'集計外');
+  assert.equal(JSON.parse(await fs.readFile(file,'utf8'))[store][0].red.t,clock);
+  restored=await import(pathToFileURL(join(tmp,'local.mjs'))+'?stages2-'+side);
+  const saved=restored.snapshot().reversal[side+'Stages'];
+  assert.equal(saved.red.excluded,1);assert.equal(saved.initialRed.excluded,1);assert.equal(saved.yellow.closed,0);
+  await restored.flushWrites();assert.equal(JSON.parse(await fs.readFile(file,'utf8'))[store][0].forecast,'集計外');
  }finally{clock=now;process.env.DATA_DIR=dir;live?.close();restored?.close()}
 });
 await t.test('matched rollover on a live stream starts paper scoring while strict judgment, notices and journal stay disabled',async()=>{

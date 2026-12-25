@@ -2,12 +2,12 @@
 <html lang="ja">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.4.0</title>
-<link rel="stylesheet" href="/style.css?v=640"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
-<script src="/app.js?v=640" defer></script>
+<meta name="theme-color" content="#101f2a"><title>FX TRADE ASSIST v6.5.0</title>
+<link rel="stylesheet" href="/style.css?v=650"><link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.png">
+<script src="/app.js?v=650" defer></script>
 </head>
 <body>
-<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.4.0</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
+<header class="topbar"><div class="brand"><span class="logo">FX</span><div><strong>TRADE ASSIST</strong><small>USD / JPY <span id="version">v6.5.0</span></small></div></div><button id="settingsJump" class="iconbtn" type="button" aria-label="設定">⚙</button></header>
 <main>
 <section class="quote"><div class="quote-top"><span class="eyebrow">米ドル / 日本円</span><span id="connection" class="pill warn">接続確認中</span></div><div id="price" class="price">---.---</div><div class="quote-meta"><span>Bid <b id="bid">---</b></span><span>Ask <b id="ask">---</b></span><span>Spread <b id="spread">---</b></span></div><small id="freshness" class="muted">有効な価格を待っています</small></section>
 <section id="decision" class="decision wait" aria-live="polite"><div class="decision-top"><span class="eyebrow">いまの総合判断</span><span id="modeLabel" class="pill neutral">厳格モード</span></div><div class="decision-title"><span id="signalIcon" class="signal-icon">—</span><h1 id="signal">データ確認中</h1></div><p id="decisionReason">判定条件を確認しています。</p><div class="statusline"><span>条件一致</span><b id="passed">-- / --</b></div><div class="progress" aria-hidden="true"><div id="progressFill"></div></div><small class="muted">条件の一致数であり、予測勝率ではありません。</small>
@@ -25,22 +25,33 @@
  <div class="notice" id="rsStatus">観測待ち</div>
  <div class="muted" id="rsTime"></div>
  <div id="rsError" class="notice warn" hidden></div>
- <section id="sellWatch" class="sell-watch" aria-labelledby="sellTitle">
-  <div class="sell-head"><h3 id="sellTitle">売り反転の警戒度</h3><b id="sellState" role="status">観測待ち</b></div>
-  <div class="sell-steps">
-   <span class="stage-1">黄<small>条件成立</small></span>
-   <span class="stage-2">オレンジ<small>早期警戒</small></span>
-   <span class="stage-3">赤<small>警戒強化</small></span>
+ <section id="stagePanel" aria-labelledby="stageTitle">
+  <div class="stage-head"><h3 id="stageTitle">反転の警戒度</h3><small>★ 初回から赤</small></div>
+  <div id="stageScale" class="stage-scale">
+   <span class="stage-1">黄<small>反転の兆し</small></span>
+   <span class="stage-2">オレンジ<small>反転警戒</small></span>
+   <span class="stage-3">赤<small>反転強警戒</small></span>
   </div>
-  <div id="sellMetrics"></div>
-  <div id="sellTiming" class="muted"></div>
-  <details><summary>3つの条件とEMA間隔</summary>
-   <div id="sellChecks"></div>
-   <p class="muted">直近1時間の5分足で最後に確認した方向が買いのとき、2項目以上がそろうと黄になります。横ばいを挟んでも追跡します。現在値と終値の両方が条件を満たせば、基本点が70点未満でも黄になります。</p>
-   <p class="muted">初回のEMA20とEMA50の差が5分足ATR（14期間）の1倍以内ならオレンジ。初回またはその後、2項目以上がそろい、差が0.5倍以内なら赤になります。比較には丸め前の値を使います。</p>
+  <div id="buyWatch" class="stage-side rs-buy">
+   <div class="stage-head"><h4>↑ 買い反転</h4><b id="buyState" role="status">観測待ち</b></div>
+   <div id="buyMetrics"></div><div id="buyTiming" class="muted"></div>
+  </div>
+  <div id="sellWatch" class="stage-side rs-sell">
+   <div class="stage-head"><h4>↓ 売り反転</h4><b id="sellState" role="status">観測待ち</b></div>
+   <div id="sellMetrics"></div><div id="sellTiming" class="muted"></div>
+  </div>
+  <details><summary>買い・売りの3条件とEMA間隔</summary>
+   <p class="muted">直近1時間の5分足で最後に確認した方向が売りなら買い反転、買いなら売り反転を監視します。横ばいを挟んでも追跡します。</p>
+   <h4 class="green">↑ 買い反転</h4><div id="buyChecks" class="stage-checks"></div>
+   <h4 class="red">↓ 売り反転</h4><div id="sellChecks" class="stage-checks"></div>
+   <p class="muted">監視方向の2項目以上がそろえば黄です。現在値と終値が条件を満たせば、基本点が70点未満でも点灯します。</p>
+   <p class="muted">初回のEMA20とEMA50の差が5分足ATR（14期間）の1倍以内ならオレンジ。そのうち、2項目以上が成立し、差が0.5倍以内なら赤です。初回から赤なら★が付きます。比較には丸め前の値を使います。</p>
    <p class="muted">警戒度は現在の条件で表示します。初回から15分間は同じ1件を追跡し、色が変わっても期限は延びません。売買判定と通知には使いません。</p>
   </details>
-  <a class="paper-jump" href="#sellResults">警戒度ごとの的中率を見る ›</a>
+  <div class="stage-links">
+   <a class="paper-jump" href="#buyResults">買いの的中率 ›</a>
+   <a class="paper-jump" href="#sellResults">売りの的中率 ›</a>
+  </div>
  </section>
  <details id="rsDetails"><summary>6項目の配点と検証結果</summary>
   <div id="rsWeights"></div>
@@ -100,13 +111,21 @@
  <div class="section-head"><h2>検証成績</h2><span class="pill neutral">模擬専用</span></div>
  <h3 id="rsResults">反転予測の成績</h3>
  <div class="paper-panel" id="rsOutcomes"></div>
- <section class="paper-panel" id="sellResults" aria-labelledby="sellResultsTitle">
-  <h4 id="sellResultsTitle">売り反転の検証成績</h4>
+ <p class="muted">警戒の初回から15分以内に5分足が予測方向へ転換すると的中です。赤は黄とオレンジにも含みます。平均先行は各色に初めて達してから転換までの時間です。</p>
+ <section class="paper-panel stage-results" id="buyResults" aria-labelledby="buyResultsTitle">
+  <h4 id="buyResultsTitle" class="green">買い反転の検証成績</h4>
+  <div id="buyStats"></div>
+  <details id="buyHistory"><summary>買い反転の履歴・CSV</summary>
+   <button type="button" id="buyExport">買い反転のCSV出力</button>
+   <div id="buyRows" class="stage-rows"></div>
+  </details>
+ </section>
+ <section class="paper-panel stage-results" id="sellResults" aria-labelledby="sellResultsTitle">
+  <h4 id="sellResultsTitle" class="red">売り反転の検証成績</h4>
   <div id="sellStats"></div>
-  <small>黄の初回から15分以内に5分足が売りへ転換すれば的中です。各色に達した記録を比較するため、赤の1件は黄・オレンジにも含まれます。平均先行時間は各色の初回から転換までです。</small>
   <details id="sellHistory"><summary>売り反転の履歴・CSV</summary>
    <button type="button" id="sellExport">売り反転のCSV出力</button>
-   <div id="sellRows"></div>
+   <div id="sellRows" class="stage-rows"></div>
   </details>
  </section>
  <div class="paper-panel" id="rsPaper"></div>
@@ -161,6 +180,6 @@
 </section>
 <section class="card" id="settingsCard"><div class="section-head"><h2>資金・取引条件の設定</h2><span class="pill neutral">手動管理</span></div><form id="riskForm" class="form"><label>口座資金（円）<input id="balance" type="number" min="1000" step="100" required></label><label>利用可能証拠金（円）<input id="available" type="number" min="0" step="100" required></label><label>1回の許容損失（円）<input id="limit" type="number" min="100" step="100" required></label><label>最低目標（pips）<input id="minTarget" type="number" min="5" max="200" step="1" required></label><label>最大目標（pips）<input id="maxTarget" type="number" min="5" max="200" step="1" required></label><label>スプレッド上限（円）<input id="maxSpread" type="number" min="0.001" max="0.2" step="0.001" required></label><label>滑り余裕（円）<input id="slippage" type="number" min="0" max="0.2" step="0.001" required></label><label>証拠金の予備率（%）<input id="marginReserve" type="number" min="10" max="90" step="1" required></label><button type="submit" class="primary full">設定を保存・再判定</button></form><p id="riskNote" class="muted">LINE FXの取引単位1,000通貨、証拠金率4%で参考上限を算出。利用可能証拠金は手動で最新値を入力してください。</p></section>
 <section class="card"><h2>通知と接続</h2><div class="buttons"><button id="soundToggle">通知音：OFF</button><button id="soundTest">音テスト</button><button id="pushToggle">スマホ通知：設定</button><button id="pushTest">通知テスト</button><button id="reconnect">手動再接続</button><button id="logout">ログアウト</button></div><button type="button" id="zoneToggle" disabled>反転候補への接近通知　OFF</button><p id="zoneHelp" class="muted">スマホ通知を登録すると、この端末で接近通知を選べます。</p><div id="monitor" class="muted">サーバー監視状態を確認中</div></section>
-<footer>FX TRADE ASSIST v6.4.0 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
+<footer>FX TRADE ASSIST v6.5.0 · 分析補助専用。取引・利益・勝率は保証しません。価格配信と取引会社の価格には差が生じます。</footer>
 </main><div id="toast" role="status" hidden></div>
 </body></html>

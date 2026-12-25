@@ -30,7 +30,7 @@ function client(){
  return {controls,send,timer:timers[0],ctx,active:()=>socket};
 }
 const n=Date.UTC(2026,11,21,15,30);
-const data={serverTime:n,version:'6.4.0',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
+const data={serverTime:n,version:'6.5.0',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
 const tick=(mid,spread=.007,delta=0)=>({type:'tick',market:'open',feed:'connected',valid:false,analysisAt:n,contextValid:true,serverTime:n+delta,quote:{...data.quote,mid,bid:mid-spread/2,ask:mid+spread/2,time:n+delta,spread}});
 test('live mid moves past the buy band before the next snapshot, overlap updates on that tick',()=>{
  const {send,controls:c}=client();
@@ -205,7 +205,7 @@ test('sell stage labels, stats and expiry never override the strict signal or su
  const forecasts={closed:1,hits:1,misses:0,pending:0,excluded:0,rate:100,lead:10};
  const sellStages={yellow:forecasts,orange:forecasts,red:{...forecasts,lead:5}};
  const read=x=>[x.textContent,...x.children.map(read)].join(' ');
- for(const [level,label] of [[1,'黄・条件成立'],[2,'オレンジ・早期警戒'],[3,'赤・警戒強化']]){
+ for(const [level,label] of [[1,'黄・反転の兆し'],[2,'オレンジ・反転警戒'],[3,'赤・反転強警戒']]){
   const sellWatch={level,on:true,mask:6,ratio:[0,1.5,.75,.4][level],gap:.01,atr5:.02,window:{t:n-896000,deadline:n+4000,ratio:level===1?1.5:.75,redAt:level===3?n:null}};
   const current={t:n,eligible:'sell',sell:side,buy:side,sellWatch};
   send({type:'snapshot',data:{...data,reversal:{revision:level,current,threshold:70,sellStages}}});
@@ -215,7 +215,7 @@ test('sell stage labels, stats and expiry never override the strict signal or su
  }
  assert.match(read(c.sellStats),/100.0% 5.0分/);
  send(tick(161.7,.04));assert.equal(c.sellTiming.textContent,'');assert.match(c.sellWatch.className,/level-0/);
- send(tick(161.7));assert.match(c.sellState.textContent,/警戒強化/);
+ send(tick(161.7));assert.match(c.sellState.textContent,/反転強警戒/);
  const ref=tick(161.7);ref.quote.source='reference';send(ref);assert.equal(c.sellMetrics.textContent,'');
  send(tick(161.7,.007,4100));assert.equal(c.sellState.textContent,'判定待ち');
  send({...tick(161.7,.007,4200),market:'closed'});assert.equal(c.sellState.textContent,'市場休場');
@@ -228,7 +228,69 @@ test('sell stage CSV preserves one row per initial alert and distinct lead times
  ctx.downloadCsv=(items,keys,kind)=>{exported={items,keys,kind}};
  await c.sellExport.onclick();
  assert.equal(exported.kind,'sell_stages');assert.equal(exported.items.length,1);
- const a=exported.items[0];assert.equal(a.highestStage,'赤');assert.equal(a.leadMinutes,'15.00');
+ const a=exported.items[0];assert.equal(a.highestStage,'赤');assert.equal(a.redTiming,'途中から赤');assert.equal(a.side,'sell');assert.equal(a.leadMinutes,'15.00');
  assert.equal(a.redLeadMinutes,'10.00');assert.equal(a.deadlineUTC,a.turnUTC);
  assert.equal(a.startUTC,a.orangeUTC);assert.match(a.initialFlags,/5分足終値/);
+});
+test('star appears only on an active, first-minute red in the correct direction and clears on expiry or bad data',()=>{
+ const {send,controls:c}=client();
+ const read=x=>[x.textContent,...x.children.map(read)].join(' ');
+ const side={score:38,raw:38,rawHeld:-1,held:0,weights:[19,29,10,24,5,14],mask:40,adjustment:0};
+ const stat={closed:3,hits:1,misses:2,pending:1,excluded:0,rate:33.3,lead:10};
+ const stages={yellow:stat,orange:stat,red:stat,initialRed:{...stat,closed:2,rate:50},laterRed:{...stat,hits:0,closed:1,rate:0,lead:null}};
+ const watch={level:3,on:true,mask:6,ratio:.4,gap:.01,atr5:.025,window:{t:n-896000,deadline:n+4000,ratio:.4,redAt:n-896000}};
+ const inactive={...watch,window:null,level:0,on:false};
+ let revision=0;
+ function draw(eligible,w=watch,err=false){
+  const current={t:n,buy:side,sell:side,eligible,buyWatch:eligible==='buy'?w:inactive,sellWatch:eligible==='sell'?w:inactive};
+  send({type:'snapshot',data:{...data,reversal:{revision:++revision,threshold:70,current,buyStages:stages,sellStages:err?{error:true}:stages}}});
+ }
+ for(const [s,other] of [['sell','buy'],['buy','sell']]){
+  draw(s);
+  assert.equal(c[s+'State'].textContent,'赤★・初回から強警戒');
+  assert.equal(c[other+'State'].textContent,'待機中');assert.equal(c[other+'Timing'].textContent,'');
+  assert.match(c.stageScale.className,/level-3/);
+  assert.match(read(c[s+'Stats']),/★ 初回から 1 \/ 2 50.0%/);
+  assert.match(read(c[s+'Stats']),/途中から 0 \/ 1 0.0%/);
+  draw(s,{...watch,level:2,ratio:.75});
+  assert.equal(c[s+'State'].textContent,'オレンジ・反転警戒');
+  draw(s,{...watch,window:{...watch.window,ratio:.75,redAt:n}});
+  assert.equal(c[s+'State'].textContent,'赤・反転強警戒');
+  assert.match(c[s+'Timing'].textContent,/赤 .*期限/);
+ }
+ draw('buy',watch,true);
+ assert.equal(c.sellState.textContent,'記録停止');assert.match(c.buyState.textContent,/★/);
+ assert.match(read(c.buyChecks),/EMA20を上抜け/);assert.match(read(c.buyChecks),/高値を上抜け/);
+ assert.doesNotMatch(read(c.buyChecks),/下抜け/);
+ assert.equal(c.signal.textContent,'新規見送り');assert.equal(c.planReady.hidden,true);
+ send(tick(161.7,.04));assert.equal(c.buyTiming.textContent,'');assert.match(c.stageScale.className,/level-0/);
+ send(tick(161.7));assert.match(c.buyState.textContent,/★/);
+ send(tick(161.7,.007,4100));assert.equal(c.buyState.textContent,'判定待ち');assert.match(c.stageScale.className,/level-0/);
+});
+test('buy CSV and both history panes keep side, red timing and labels distinct',async()=>{
+ const {controls:c,ctx,send}=client();
+ const read=x=>[x.textContent,...x.children.map(read)].join(' ');
+ const first={t:n,mask:6,ratio:.38,raw:38,rawHeld:-1,red:{t:n,mask:6,ratio:.38},forecast:'的中',turnAt:n+300000};
+ const later={...first,ratio:.85,red:{...first.red,t:n+300000},turnAt:n+900000};
+ const stat={closed:1,hits:1,misses:0,pending:0,excluded:0,rate:100,lead:10};
+ const stages={yellow:stat,orange:stat,red:stat,initialRed:stat,laterRed:stat};
+ send({type:'snapshot',data:{...data,reversal:{buyStages:stages,sellStages:stages}}});
+ let exported;
+ ctx.fetch=async path=>{
+  const [,side,scope]=/view=(buy|sell)-(export|stages)/.exec(path);
+  const rows=scope==='export'?[first,{...later,t:n-900000,red:null,turnAt:null,forecast:'不成立'}]:[side==='buy'?first:later];
+  return {ok:true,json:async()=>({side,rows,total:rows.length})};
+ };
+ ctx.downloadCsv=(items,keys,kind)=>{exported={items,keys,kind}};
+ await c.buyExport.onclick();
+ assert.equal(exported.kind,'buy_stages');
+ const [a,b]=exported.items;
+ assert.equal(a.side,'buy');assert.equal(a.redTiming,'初回から赤★');
+ assert.equal(a.startUTC,a.redUTC);assert.equal(a.redLeadMinutes,'5.00');
+ assert.match(a.initialFlags,/高値を上抜け/);assert.equal(b.redTiming,'');
+ c.buyHistory.open=true;c.sellHistory.open=true;
+ await Promise.all([ctx.loadStageHistory('buy'),ctx.loadStageHistory('sell')]);
+ assert.match(read(c.buyRows),/初回から赤★.*買い転換/);
+ assert.match(read(c.sellRows),/途中から赤.*売り転換/);
+ assert.doesNotMatch(read(c.sellRows),/★/);
 });

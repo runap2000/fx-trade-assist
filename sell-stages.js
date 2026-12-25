@@ -1,4 +1,5 @@
-// Observational only. The three cohorts share each first signal and its deadline.
+// Keep the v6.4 module path for both directions.
+// One independent tracker per target direction. The first signal sets the deadline for all colors.
 import {TF,round} from './engine.js';
 
 const minute=60000, horizon=TF['15m'];
@@ -12,7 +13,7 @@ function validWindows(rows){
      !['確認中','的中','不成立','集計外'].includes(r.forecast)||(i&&r.forecast==='確認中'))return false;
   if(r.red!==undefined&&(!validPoint(r.red)||r.ratio>1||r.red.ratio>.5||
      r.red.t<r.t||r.red.t>=r.t+horizon))return false;
-  if(r.ratio<=.5&&r.red?.t!==r.t)return false;
+  if((r.ratio<=.5)!==(r.red?.t===r.t))return false;
   if(r.forecast==='的中')return Number.isSafeInteger(r.turnAt)&&r.turnAt%TF['5m']===0&&
    (r.red?.t??r.t)<r.turnAt&&r.turnAt<=r.t+horizon;
   return r.turnAt===undefined;
@@ -29,16 +30,24 @@ function results(rows,red=false){
  return {hits,misses,closed,excluded,pending:rows.length-closed-excluded,
   rate:closed?round(hits*100/closed,1):null,lead:hits?round(lead/minute/hits,1):null};
 }
-export class SellStages{
- constructor(rows=[]){
+export class ReversalStages{
+ constructor(side,rows=[]){
+  if(side!=='buy'&&side!=='sell')throw new TypeError('Invalid reversal side');
+  this.side=side;
   this.error=!validWindows(rows);
   this.rows=this.error?[]:rows;
   this.on=false;
  }
  summary(){
   if(this.error)return {error:true};
-  return this.stats??={yellow:results(this.rows),orange:results(this.rows.filter(r=>r.ratio<=1)),
-   red:results(this.rows.filter(r=>r.red),true)};
+  if(!this.stats){
+   // Derive the split from saved timestamps so existing sell windows keep their history.
+   const red=this.rows.filter(r=>r.red);
+   this.stats={yellow:results(this.rows),orange:results(this.rows.filter(r=>r.ratio<=1)),
+    red:results(red,true),initialRed:results(red.filter(r=>r.red.t===r.t),true),
+    laterRed:results(red.filter(r=>r.red.t>r.t),true)};
+  }
+  return this.stats;
  }
  interrupt(reason){
   this.on=false;
@@ -49,11 +58,11 @@ export class SellStages{
  }
  observe(sample,bar,turn,atr5,trend){
   if(this.error)return null;
-  const {t,eligible,sell}=sample;
+  const {t,eligible}=sample,signal=sample[this.side];
   let r=this.rows[0];
   // Resolve before any promotion. A confirmation candle cannot predict itself.
   if(r?.forecast==='確認中'){
-   if(turn==='sell'&&bar>r.t&&bar<=r.t+horizon){
+   if(turn===this.side&&bar>r.t&&bar<=r.t+horizon){
     r.forecast='的中';r.turnAt=bar;this.stats=null;
    }else if(t>=r.t+horizon){
     r.forecast='不成立';this.stats=null;
@@ -62,9 +71,9 @@ export class SellStages{
   const gap=Math.abs(trend?.e20-trend?.e50),ratio=gap/atr5;
   if(!Number.isFinite(atr5)||atr5<=0||!Number.isFinite(ratio))return null;
   // Bits 3 and 5 of the original mask include the same ATR/buffer checks.
-  const mask=(sell.persistent?1:0)|(sell.mask&8?2:0)|(sell.mask&32?4:0);
-  const on=eligible==='sell'&&triggered(mask);
-  const point={t,mask,ratio,raw:sell.raw,rawHeld:sell.rawHeld};
+  const mask=(signal.persistent?1:0)|(signal.mask&8?2:0)|(signal.mask&32?4:0);
+  const on=eligible===this.side&&triggered(mask);
+  const point={t,mask,ratio,raw:signal.raw,rawHeld:signal.rawHeld};
   if(on&&!this.on&&(!r||t>=r.t+horizon)){
    r={...point,forecast:'確認中'};
    this.rows.unshift(r);if(this.rows.length>500)this.rows.pop();

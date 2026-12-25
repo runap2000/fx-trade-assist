@@ -1,6 +1,6 @@
 // Paper-only. Model inputs never depend on the order plan or on future bars.
 import {TF,atr,round,settleTrade} from './engine.js';
-import {SellStages} from './sell-stages.js';
+import {ReversalStages} from './sell-stages.js';
 import {reversalFlags} from './market-watch.js';
 import {simulationLevels,paperStats} from './paper-trades.js';
 import {excludePaper} from './paper-continuity.js';
@@ -72,8 +72,12 @@ function validTick(q,t,maxAge){
 export class ReversalStudy{
  constructor(saved=initial(),now=Date.now()){
   this.error=!validStore(saved);this.data=this.error?initial():saved;
-  this.stages=new SellStages(this.data.sellWindows);
-  if(!this.stages.error)this.data.sellWindows=this.stages.rows;
+  this.stages={};
+  for(const side of sides){
+   const key=side+'Windows',tracker=new ReversalStages(side,this.data[key]);
+   this.stages[side]=tracker;
+   if(!tracker.error)this.data[key]=tracker.rows;
+  }
   this.rows=this.data.rows;this.revision=0;this.changed=false;this.lastTick=0;
   this.lastMinute=start(this.data.recent[0]?.t||0,min);this.lastBar=0;this.sample=null;this.trials=[];this.history=[];
   this.anchor=null;this.active=null;this.cooldown={};this.latestTrade=this.rows.find(r=>r.trade)?.trade;
@@ -81,7 +85,7 @@ export class ReversalStudy{
  }
  touch(){this.changed=true;this.revision++}
  interrupt(reason,t){
-  if(this.stages.interrupt(reason))this.touch();
+  for(const s of sides)if(this.stages[s].interrupt(reason))this.touch();
   for(const r of this.rows){
    if(r.forecast==='確認中'){r.forecast='集計外';r.reason=reason;this.touch()}
    if(trading(r.trade)){excludePaper(r.trade,reason,t);this.touch()}
@@ -106,7 +110,7 @@ export class ReversalStudy{
   if(this.lastBar&&start(t,m5)>this.lastBar+m5)this.missing();
  }
  missing(){
-  if(this.stages.interrupt('5分足の観測欠落'))this.touch();
+  for(const s of sides)if(this.stages[s].interrupt('5分足の観測欠落'))this.touch();
   for(const r of this.rows)if(r.forecast==='確認中'){
    r.forecast='集計外';r.reason='5分足の観測欠落';this.touch();
   }
@@ -171,7 +175,7 @@ export class ReversalStudy{
     }
    });
   }
-  sample.sellWatch=this.stages.observe(sample,bar,turn,atr5,a.trend?.['5m']);
+  for(const s of sides)sample[s+'Watch']=this.stages[s].observe(sample,bar,turn,atr5,a.trend?.['5m']);
   const now=eligible?sample[eligible]:null;
   if(now?.score>=threshold&&!(this.sample?.eligible===eligible&&this.sample[eligible].score>=threshold)){
    const last=this.rows.find(r=>r.side===eligible);
@@ -203,7 +207,8 @@ export class ReversalStudy{
    const {hits,misses}=forecastStats(set);
    return {min,hits,misses};
   });
-  return {error:this.error,revision:this.revision,threshold,current,sellStages:this.stages.summary(),
+  return {error:this.error,revision:this.revision,threshold,current,
+   buyStages:this.stages.buy.summary(),sellStages:this.stages.sell.summary(),
    bands,predictionOnly:this.rows.length-trades.length,
    forecasts:forecastStats(this.rows),buy:forecastStats(this.rows.filter(r=>r.side==='buy')),
    sell:forecastStats(this.rows.filter(r=>r.side==='sell')),

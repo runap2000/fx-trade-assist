@@ -1,6 +1,6 @@
 import {verifiedPause} from './session-gaps.js';
 /** Pure, deterministic market analysis; no API or order execution. All prices JPY. */
-export const VERSION='6.4.0';
+export const VERSION='6.5.0';
 export const PIP=.01;
 export const TF={'5m':300000,'15m':900000,'1h':3600000};
 export const DEFAULTS={balance:50000,available:50000,limit:500,minTarget:30,maxTarget:50,maxSpread:.03,slippage:.01,marginReserve:.5};
