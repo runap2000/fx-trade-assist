@@ -24,12 +24,20 @@ test('private dashboard HTTP integration, settings, position and notification fa
  const get=route=>fetch(base+route,{headers:{cookie}});
  const post=(route,b)=>fetch(base+route,{method:'POST',headers:{cookie,'content-type':'application/json'},body:JSON.stringify(b)});
  const ui=await get('/');assert.equal(ui.status,200);const html=await ui.text();assert.match(html,/市場の方向・反転監視/);assert.match(html,/id="zoneOverlap"/);assert.match(html,/id="overlapStudySummary"/);assert.equal((await get('/server.js')).status,404);
- let s=await(await get('/api/state')).json();assert.equal(s.version,'6.3.2');assert.equal(s.analysis.ready,false);assert.equal(s.leadStudy.samples,0);const lead=await(await get('/api/lead-study')).json();assert.equal(lead.symbols.length,10);assert.equal(lead.samples,0);assert.equal(lead.zoneStudy.samples,0);assert.equal(lead.zoneResults['1m'].inside.n,0);assert.equal(lead.results['1m']['USD-exJPY'].predicted,0);
+ let s=await(await get('/api/state')).json();assert.equal(s.version,'6.4.0');assert.equal(s.analysis.ready,false);assert.equal(s.leadStudy.samples,0);const lead=await(await get('/api/lead-study')).json();assert.equal(lead.symbols.length,10);assert.equal(lead.samples,0);assert.equal(lead.zoneStudy.samples,0);assert.equal(lead.zoneResults['1m'].inside.n,0);assert.equal(lead.results['1m']['USD-exJPY'].predicted,0);
  assert.match(html,/チャッピーの見解/);assert.equal(s.insight,null);
  assert.equal(s.reversal.current,null);
  assert.equal(s.reversal.forecasts.rate,null);assert.equal(s.reversal.paper.winRate,null);
  assert.deepEqual((await (await get('/api/reversal-study')).json()).rows,[]);
  assert.match(html,/id="reversalScore"/);
+ assert.match(html,/id="sellWatch"/);
+ assert.equal(s.reversal.sellStages.red.rate,null);
+ for(const view of ['sell-stages','sell-export']){
+  const endpoint='/api/reversal-study?view='+view;
+  assert.equal((await fetch(base+endpoint)).status,401);
+  const result=await (await get(endpoint)).json();
+  assert.deepEqual(result.rows,[]);assert.equal(result.error,false);
+ }
  assert.equal(s.paper.selected.winRate,null);
  assert.equal(s.paper.aligned.total,0);
  assert.deepEqual((await (await get('/api/paper-trades')).json()).items,[]);

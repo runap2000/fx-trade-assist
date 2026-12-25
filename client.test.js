@@ -30,7 +30,7 @@ function client(){
  return {controls,send,timer:timers[0],ctx,active:()=>socket};
 }
 const n=Date.UTC(2026,11,21,15,30);
-const data={serverTime:n,version:'6.3.2',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
+const data={serverTime:n,version:'6.4.0',market:'open',feed:'connected',analysis:{state:'blocked',signal:'新規見送り',ready:false,updatedAt:n,marketWatch:{label:'方向混在',zones:{buy:{low:161.702,high:161.729,status:'価格帯内',source:'直近の確定支持'},sell:{low:161.719,high:161.746,status:'価格帯内',source:'直近の確定抵抗'}},overlap:{low:161.719,high:161.729}}},quote:{source:'stream',bid:161.718,ask:161.724,spread:.006,time:n,mid:161.721},event:{level:'none'},settings:{maxSpread:.03},journalRevision:0};
 const tick=(mid,spread=.007,delta=0)=>({type:'tick',market:'open',feed:'connected',valid:false,analysisAt:n,contextValid:true,serverTime:n+delta,quote:{...data.quote,mid,bid:mid-spread/2,ask:mid+spread/2,time:n+delta,spread}});
 test('live mid moves past the buy band before the next snapshot, overlap updates on that tick',()=>{
  const {send,controls:c}=client();
@@ -198,4 +198,37 @@ test('score bands, reason counts and verified trades stay separate from actual w
   assert.match(read(root),/照合できた取引 1件（空白 2回）/);
  }
  assert.equal(c.winRate.textContent,'--%');assert(c.planReady.hidden);
+});
+test('sell stage labels, stats and expiry never override the strict signal or survive stale data',()=>{
+ const {send,controls:c}=client();
+ const side={score:43,raw:43,rawHeld:-1,held:0,weights:[14,28,10,21,5,22],mask:40,adjustment:0};
+ const forecasts={closed:1,hits:1,misses:0,pending:0,excluded:0,rate:100,lead:10};
+ const sellStages={yellow:forecasts,orange:forecasts,red:{...forecasts,lead:5}};
+ const read=x=>[x.textContent,...x.children.map(read)].join(' ');
+ for(const [level,label] of [[1,'黄・条件成立'],[2,'オレンジ・早期警戒'],[3,'赤・警戒強化']]){
+  const sellWatch={level,on:true,mask:6,ratio:[0,1.5,.75,.4][level],gap:.01,atr5:.02,window:{t:n-896000,deadline:n+4000,ratio:level===1?1.5:.75,redAt:level===3?n:null}};
+  const current={t:n,eligible:'sell',sell:side,buy:side,sellWatch};
+  send({type:'snapshot',data:{...data,reversal:{revision:level,current,threshold:70,sellStages}}});
+  assert.equal(c.sellState.textContent,label);assert.match(c.sellMetrics.textContent,/2 \/ 3/);
+  assert.match(c.sellTiming.textContent,/期限/);assert.match(read(c.sellChecks),/基本点 43点/);
+  assert.equal(c.signal.textContent,'新規見送り');assert.equal(c.planReady.hidden,true);
+ }
+ assert.match(read(c.sellStats),/100.0% 5.0分/);
+ send(tick(161.7,.04));assert.equal(c.sellTiming.textContent,'');assert.match(c.sellWatch.className,/level-0/);
+ send(tick(161.7));assert.match(c.sellState.textContent,/警戒強化/);
+ const ref=tick(161.7);ref.quote.source='reference';send(ref);assert.equal(c.sellMetrics.textContent,'');
+ send(tick(161.7,.007,4100));assert.equal(c.sellState.textContent,'判定待ち');
+ send({...tick(161.7,.007,4200),market:'closed'});assert.equal(c.sellState.textContent,'市場休場');
+});
+test('sell stage CSV preserves one row per initial alert and distinct lead times',async()=>{
+ const {controls:c,ctx}=client();
+ let exported;
+ const rows=[{t:n,mask:6,ratio:.85,raw:43,rawHeld:-1,red:{t:n+300000,mask:3,ratio:.5},forecast:'的中',turnAt:n+900000}];
+ ctx.fetch=async path=>{assert.match(path,/view=sell-export/);return {ok:true,json:async()=>({rows})}};
+ ctx.downloadCsv=(items,keys,kind)=>{exported={items,keys,kind}};
+ await c.sellExport.onclick();
+ assert.equal(exported.kind,'sell_stages');assert.equal(exported.items.length,1);
+ const a=exported.items[0];assert.equal(a.highestStage,'赤');assert.equal(a.leadMinutes,'15.00');
+ assert.equal(a.redLeadMinutes,'10.00');assert.equal(a.deadlineUTC,a.turnUTC);
+ assert.equal(a.startUTC,a.orangeUTC);assert.match(a.initialFlags,/5分足終値/);
 });

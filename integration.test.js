@@ -27,7 +27,7 @@ const msg=[], warn=console.warn, log=console.log,err=console.error;
 let S;
 try{
 await fs.mkdir(dir);
-for(const file of ['engine.js','reversal-score.js','paper-trades.js','paper-continuity.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','session-gaps.js','comparison.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+for(const file of ['engine.js','reversal-score.js','sell-stages.js','paper-trades.js','paper-continuity.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','session-gaps.js','comparison.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
 await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
 Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-local-fixture'});
 let serverCode=await fs.readFile(join(root,'server.js'),'utf8');
@@ -246,6 +246,36 @@ await t.test('live score opens an independent sell, stores both outcomes and rel
   await restored.flushWrites();assert.equal(JSON.parse(await fs.readFile(file,'utf8')).rows[0].forecast,'集計外');
  }finally{clock=now;process.env.DATA_DIR=dir;live?.close();restored?.close()}
 });
+await t.test('sell watch persists independently, preserves prior journal totals and never adds an order',async()=>{
+ const folder=await fs.mkdtemp(join(tmp,'stages-'));process.env.DATA_DIR=folder;
+ let live,restored;
+ try{
+  clock=now;
+  live=await import(pathToFileURL(join(tmp,'local.mjs'))+'?stages');
+  const bars=Object.fromEntries(Object.entries(TF).map(([tf,dt])=>[tf,Array.from({length:105},(_,i)=>{
+   const c=160+i*.0005;return {time:base-dt*(105-i),open:c-.0005,high:c+.008,low:c-.015,close:c};
+  })]));
+  const b=bars['5m'],c=b.at(-1).close,prior={...row,version:'6.3.2',result:'勝ち',pips:2};
+  live.setup({a:next,q:q(c-.003,c+.003,clock),bars,journal:[prior]});
+  await live.evaluateCached();
+  clock+=TF['5m'];b.push({time:base,open:c,high:c+.008,low:c-.045,close:c-.04});
+  live.setup({a:next,q:q(c-.043,c-.037,clock),bars});
+  await live.evaluateCached();await live.flushWrites();
+  const d=live.snapshot();
+  assert.equal(d.reversal.current.sellWatch.level,3);assert.equal(d.reversal.sellStages.red.pending,1);
+  assert.equal(d.analysis.plan,null);assert.equal(d.stats.wins,1);assert.equal(d.legacyStats.total,0);
+  // Same two advisory alerts as v6.3.2. The new red stage must not add a third.
+  assert.deepEqual(live.captures.map(x=>[x.kind,x.title]),[
+   ['reversal','反転警戒'],['reversal','FX TRADE ASSIST 下降反転警戒強化']
+  ]);
+  const file=join(folder,'reversal-scores-v1.json');
+  assert.equal(JSON.parse(await fs.readFile(file,'utf8')).sellWindows[0].red.t,clock);
+  restored=await import(pathToFileURL(join(tmp,'local.mjs'))+'?stages2');
+  const stats=restored.snapshot().reversal.sellStages;
+  assert.equal(stats.red.excluded,1);assert.equal(stats.yellow.closed,0);
+  await restored.flushWrites();assert.equal(JSON.parse(await fs.readFile(file,'utf8')).sellWindows[0].forecast,'集計外');
+ }finally{clock=now;process.env.DATA_DIR=dir;live?.close();restored?.close()}
+});
 await t.test('matched rollover on a live stream starts paper scoring while strict judgment, notices and journal stay disabled',async()=>{
  const folder=await fs.mkdtemp(join(tmp,'rollover-'));process.env.DATA_DIR=folder;
  const prior=globalThis.fetch;
@@ -372,7 +402,7 @@ test('cold startup replays saved observations with only the usual quote and cand
  let S;
  try{
   await fs.mkdir(dir);
-  for(const file of ['engine.js','reversal-score.js','paper-trades.js','paper-continuity.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','comparison.js','session-gaps.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
+  for(const file of ['engine.js','reversal-score.js','sell-stages.js','paper-trades.js','paper-continuity.js','turn-review.js','market-watch.js','chappy.js','diagnostics.js','quote-flow.js','lead-study.js','comparison.js','session-gaps.js','package.json'])await fs.copyFile(join(root,file),join(tmp,file));
   await fs.symlink(await fs.realpath(join(root,'node_modules')),join(tmp,'node_modules'),'junction');
   Object.assign(process.env,{FX_OFFLINE_TEST:'1',DATA_DIR:dir,VAPID_PRIVATE_KEY:'',VAPID_PUBLIC_KEY:'',PORT:'0',APP_PASSWORD:'offline-compare-fixture'});
   const src=await fs.readFile(join(root,'server.js'),'utf8');
